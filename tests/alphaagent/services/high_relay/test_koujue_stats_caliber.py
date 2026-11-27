@@ -65,3 +65,23 @@ def test_weak_branch_stats_are_branch_specific():
     }
     k5 = next(r["stat"] for r in contracts.WEAK_CHEAT_ROWS if r["no"] == "K5")
     assert k5 == "25笔·胜84%·均+7.8"
+
+
+def test_dyn_group_fallback_is_not_cached(monkeypatch):
+    """无物化的 both 兜底不进缓存:发版升版本后 reconcile 没跑完时读到的
+    both 不能钉 1h,物化就绪后下一次读必须立刻拿到真实组;读到真实组才缓存。"""
+    service._dyn_group_cache.update(ts=0.0, data=None)
+    try:
+        monkeypatch.setattr(service, "_load_dyn_states", lambda: ({}, None))
+        assert service.current_dyn_group() == {"group": "both", "asof": None}
+        assert service._dyn_group_cache["data"] is None
+
+        monkeypatch.setattr(service, "_load_dyn_states", lambda: ({"2026-11": "strong"}, "2026-11"))
+        assert service.current_dyn_group() == {"group": "strong", "asof": "2026-11"}
+        assert service._dyn_group_cache["data"] == {"group": "strong", "asof": "2026-11"}
+
+        # 已缓存的真实组在 TTL 内不再打库
+        monkeypatch.setattr(service, "_load_dyn_states", lambda: (_ for _ in ()).throw(AssertionError("不应打库")))
+        assert service.current_dyn_group() == {"group": "strong", "asof": "2026-11"}
+    finally:
+        service._dyn_group_cache.update(ts=0.0, data=None)

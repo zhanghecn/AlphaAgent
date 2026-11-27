@@ -598,7 +598,9 @@ def _load_dyn_states() -> tuple[dict[str, str], str | None]:
 def current_dyn_group() -> dict[str, object]:
     """当前启用口诀组(v7.1 实时推荐/盘中扫描联动):物化月状态取最后一月;
     无物化/无数据 → both(双开兜底=两组都可出手,行为同机制上线前)。
-    缓存 1h(组只在月末切换,读旧一档无风险)。"""
+    缓存 1h(组只在月末切换,读旧一档无风险);无物化的兜底不缓存——
+    发版升版本后 reconcile 要跑几分钟,这期间读到的 both 只代表"物化还没好",
+    钉 1h 会让物化就绪后实时页/盘中扫描仍双开(v2.7.81 发版实测)。"""
     import time as _time
     now = _time.time()
     cached = _dyn_group_cache["data"]
@@ -607,7 +609,8 @@ def current_dyn_group() -> dict[str, object]:
     states, asof = _load_dyn_states()
     group = str(states[asof]) if asof and asof in states else "both"
     out = {"group": group, "asof": asof}
-    _dyn_group_cache.update(ts=now, data=out)
+    if states:
+        _dyn_group_cache.update(ts=now, data=out)
     return dict(out)
 
 
