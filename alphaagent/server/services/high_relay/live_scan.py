@@ -7,8 +7,10 @@
     三接四阴开盘 <0% → skipped_auction(板深低开=没人接,终态)
     不在方案「今天开」窗(如 A1 要 6~9.5,B1 要 3~5)→ skipped_auction(终态)
 - 打板触发:现价首次 ≥ 涨停价 → entered,买入价=涨停价
-- 卖出由 EOD 定版(E3,与 backtest.py 逐行一致:炸板→次日收盘走(T+1,一字跌停顺延);
-  封住→断板日收盘;D+1封板+D+2开盘≤-5%→竞价卖;一字死封顺延;15 日兜底)
+- 卖出由 EOD 定版(E3=exit_rules.e3_exit,与 backtest.py 共用:买入日次日起每天只看尾盘——
+  涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖;15 日兜底)
+- 持仓盘中提示(v7.36,_scan_holdings):8 板以上偏弱开→竞价直接卖;6 板以上非深开盘中跌破
+  昨收 -8%→立马卖。只写 sell_alert 提示不改状态,盘后按日线最低价复算同一口径
 - 现货快照 freshness 以 trade_time 日期兜底(节假日不交易不产生假信号)
 """
 
@@ -21,6 +23,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 from sqlalchemy import text
 
 from alphaagent.server.db.session import get_engine
@@ -244,12 +247,73 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
 
     for vt, patch in writes:
         repository.upsert_signal(today, vt, **patch)
+    alerts = _scan_holdings(today, items, now)
     _save_run(today, now, status="ok", pool_count=len(pool),
               touched_count=touched, entered_count=entered, spot_active_symbols=fresh,
               message=f"口诀组={grp} 池 {len(pool)} / 新触发 {touched} / 新买入 {entered} / "
-                      f"竞价回避 {auction_skipped} / 写 {len(writes)}")
+                      f"竞价回避 {auction_skipped} / 写 {len(writes)} / 持仓提示 {alerts}")
     return {"status": "ok", "group": grp, "pool": len(pool), "touched": touched,
-            "entered": entered, "writes": len(writes)}
+            "entered": entered, "writes": len(writes), "sell_alerts": alerts}
+
+
+def holding_boards(sig: dict[str, object]) -> int:
+    """持仓连板高度=接力板数(二接三 2/三接四 3)+买入日起连板数(eod 维护 streak_h)。"""
+    n_board = 3 if str(sig.get("group4") or "").startswith("三接四") else 2
+    return n_board + int(sig.get("streak_h") or 0)
+
+
+def _scan_holdings(today: date, items: dict[str, dict], now: datetime) -> int:
+    """持仓盘中提示(v7.36 两条提前跑,与 exit_rules 同口径;不改状态,只写 sell_alert):
+    8 板以上今天开得弱(开盘<+3%)→竞价直接卖;6 板以上不是深开(>-5%)且现价跌破昨收 -8%→立马卖。
+    昨天封死跌停的(顺延路)没有「连板途中」语义,弱开不提示;今天刚买的 T+1 卖不了不提示。
+    用户是否成交不做假设,盘后 eod_finalize 按日线最低价复算同一口径的退出。"""
+    from alphaagent.server.services.high_relay.exit_rules import (
+        BREAK_MIN_BOARDS, DEEP_OPEN_PCT, WEAK_OPEN_MAX_PCT, WEAK_OPEN_MIN_BOARDS, break_line,
+    )
+    open_pos = repository.load_open_entry_signals()
+    if not open_pos:
+        return 0
+    engine = get_engine()
+    alerts = 0
+    for sig in open_pos:
+        entry_day = sig["trade_date"]
+        if entry_day >= today:
+            continue
+        vt = str(sig["vt_symbol"])
+        item = items.get(vt)
+        if item is None:
+            continue
+        last = _num(item.get("last_price"))
+        open_price = _num(item.get("open_price"))
+        prev_close = _num(item.get("previous_close"))
+        if not last or not open_price or not prev_close or prev_close <= 0:
+            continue
+        boards = holding_boards(sig)
+        open_pct = (open_price / prev_close - 1) * 100
+        alert: str | None = None
+        if boards >= WEAK_OPEN_MIN_BOARDS and open_pct < WEAK_OPEN_MAX_PCT:
+            yesterday = pd.read_sql(
+                text("SELECT close_price FROM stock_daily_bars WHERE vt_symbol = :v "
+                     "AND trade_date < :t ORDER BY trade_date DESC LIMIT 1"),
+                engine, params={"v": vt, "t": today})
+            deferred = False
+            if not yesterday.empty and abs(float(yesterday.close_price.iloc[0]) - round(prev_close * 0.9 + 1e-9, 2)) <= 1e-6:
+                deferred = True   # 昨天封死跌停:顺延路,弱开不提示
+            if abs(open_price - round(prev_close * 0.9 + 1e-9, 2)) > 1e-6 and not deferred:
+                alert = "weak_open_auction"
+        if alert is None and boards >= BREAK_MIN_BOARDS and open_pct > DEEP_OPEN_PCT \
+                and last <= break_line(prev_close):
+            alert = "intraday_break"
+        patch: dict[str, object] = {
+            "name": sig.get("name"), "group4": sig.get("group4"), "point": sig.get("point"),
+            "prev_close": sig.get("prev_close"), "limit_price": sig.get("limit_price"),
+            "last_price": last, "change_pct": round((last / prev_close - 1) * 100, 3),
+        }
+        if alert:
+            patch.update(sell_alert=alert, sell_alert_at=now)
+            alerts += 1
+        repository.upsert_signal(entry_day, vt, **patch)
+    return alerts
 
 
 def _save_run(trade_date: date, started: datetime, *, status: str,

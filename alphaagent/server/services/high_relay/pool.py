@@ -72,6 +72,10 @@ def derive_daily(bars: pd.DataFrame) -> pd.DataFrame:
     bars["limit_price"] = np.round(bars["prev_close"] * 1.10 + 1e-9, 2)
     elig = bars["prev_close"].notna() & (bars["prev_close"] > 0) & (bars["pos"] >= 5)
     bars["is_lim"] = elig & ((bars["close_price"] - bars["limit_price"]).abs() <= 1e-6)
+    # 跌停价/尾盘封死跌停/竞价封死跌停(v7.35 卖出纪律:跌停卖不出去顺延,exit_rules 共用)
+    bars["down_limit_price"] = np.round(bars["prev_close"] * 0.90 + 1e-9, 2)
+    bars["is_dnlim"] = elig & ((bars["close_price"] - bars["down_limit_price"]).abs() <= 1e-6)
+    bars["open_dnlim"] = elig & ((bars["open_price"] - bars["down_limit_price"]).abs() <= 1e-6)
     ow = ((bars["open_price"] - bars["close_price"]).abs() <= 1e-6) & \
          ((bars["open_price"] - bars["high_price"]).abs() <= 1e-6) & \
          ((bars["open_price"] - bars["low_price"]).abs() <= 1e-6)

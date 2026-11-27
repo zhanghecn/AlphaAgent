@@ -14,7 +14,7 @@ from alphaagent.server.services.high_relay import pool as pool_mod
 
 
 def test_version() -> None:
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.34"
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.36"
 
 
 def test_avoid_hits_three_evidence_trades() -> None:

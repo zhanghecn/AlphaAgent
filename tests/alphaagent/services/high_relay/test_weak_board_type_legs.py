@@ -71,6 +71,6 @@ def test_quiz_explains_weak_board_type_leg():
 
 
 def test_version():
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.34"
-    assert quiz.QUIZ_CONTENT_VERSION == 64
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.36"
+    assert quiz.QUIZ_CONTENT_VERSION == 67
 

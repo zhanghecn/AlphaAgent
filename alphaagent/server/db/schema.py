@@ -1321,6 +1321,10 @@ hpr_signals = Table(
     # break_day_close(炸板当日收盘卖)/break_close(断板日收盘卖)/max_hold_close(15日兜底)
     Column("exit_reason", String(24), nullable=True),
     Column("ret_pct", Float, nullable=True),         # (exit/entry-1)×100
+    # v7.36 持仓盘中提示(不改状态,用户执行):weak_open_auction=8板以上偏弱开竞价卖 /
+    # intraday_break=6板以上非深开盘中破昨收-8%立马卖;盘后按日线最低价复算同一口径
+    Column("sell_alert", String(24), nullable=True),
+    Column("sell_alert_at", DateTime(timezone=True), nullable=True),
     Column("rules_version", String(80), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
@@ -1765,6 +1769,9 @@ def _apply_compatible_schema_patches(engine) -> None:
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS foundation_pose VARCHAR(8)",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS anchor_pos INTEGER",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS anchor_dist INTEGER",
+        # v7.36 持仓盘中提示字段(8板弱开竞价卖 / 6板非深开盘中破-8%立马卖)
+        "ALTER TABLE hpr_signals ADD COLUMN IF NOT EXISTS sell_alert VARCHAR(24)",
+        "ALTER TABLE hpr_signals ADD COLUMN IF NOT EXISTS sell_alert_at TIMESTAMPTZ",
         # j12-v2.0：保存严格 +9% 触发价和全部命中规则；已有库幂等补列。
         "ALTER TABLE j12_pool_entries ADD COLUMN IF NOT EXISTS trigger_price FLOAT",
         "ALTER TABLE j12_pool_entries ADD COLUMN IF NOT EXISTS rule_ids VARCHAR(64)",

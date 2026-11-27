@@ -52,6 +52,11 @@ const EXIT_REASON_LABELS: Record<string, string> = {
   next_close_fail: "次日未涨停卖",
   break_close: "断板日卖",
   max_hold_close: "15日兜底卖",
+  d2_deep_open_sell: "D+2深开竞价卖",
+  limit_down_defer: "跌停顺延·尾盘卖",
+  limit_down_locked: "跌停锁死·15日兜底",
+  weak_open_auction: "8板弱开·竞价卖",
+  intraday_break: "盘中破-8%·立马卖",
 };
 
 type Board = 2 | 3;

@@ -282,6 +282,38 @@ describe("HprLiveView", () => {
     expect(html).toContain("K5 6~9.5");                 // K系候选徽章带窗(紫系)
     expect(html).toContain("出手 1");                    // active 口径(未启用组不计出手)
   });
+
+  it("shows intraday sell alerts for open holdings (v7.36 两条提前跑)", () => {
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprLiveView
+          payload={{
+            ...LIVE_PAYLOAD,
+            holdings: [
+              {
+                vt_symbol: "002199.SZSE", name: "东晶电子", point: "B1", entry_date: "2026-11-24",
+                entry_price: 11.44, streak_h: 4, boards: 7, sealed: true, last_price: 9.5,
+                change_pct: -8.6, sell_alert: "intraday_break", sell_alert_at: "2026-11-28T10:12:00+08:00",
+              },
+              {
+                vt_symbol: "000001.SZSE", name: "平安银行", point: "K5", entry_date: "2026-11-27",
+                entry_price: 10, streak_h: 1, boards: 4, sealed: true, last_price: 10.2,
+                change_pct: 2, sell_alert: null, sell_alert_at: null,
+              },
+            ],
+          }}
+          availableDates={[]}
+          selectedDate={null}
+          onDateChange={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain("立马跑");
+    expect(html).toContain("不是深开、盘中跌破昨收 -8% → 市价卖");
+    expect(html).toContain("7 板");
+    expect(html).toContain("在持：");
+    expect(html).toContain("平安银行 4板");
+  });
 });
 
 describe("HprLedgerView", () => {
@@ -326,7 +358,50 @@ describe("HprLedgerView", () => {
     expect(html).toContain("2板");
     expect(html).toContain("B1");
     expect(html).not.toContain("对照E0");
-    expect(html).toContain("炸板次日走");
+    // v7.35 卖出纪律:买入次日起每天只看尾盘(涨停继续拿/封死跌停顺延次日尾盘/其余尾盘卖)
+    expect(html).toContain("封死跌停卖不出去顺延次日尾盘");
+    expect(html).not.toContain("炸板次日走(T+1)");
+  });
+
+  it("labels limit-down deferral exits (v7.35 跌停卖不出去顺延次日尾盘)", () => {
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprLedgerView
+          caliber="测试口径"
+          months={[{ month: "2026-11", count: 1, win_rate: 0, avg_ret_pct: -5, total_ret_pct: -5 }]}
+          month="2026-11"
+          onMonthChange={() => undefined}
+          ledgerDays={[
+            {
+              trade_date: "2026-11-20",
+              count: 1,
+              win: 0,
+              avg_ret_pct: -5,
+              trades: [
+                {
+                  vt_symbol: "000001.SZSE",
+                  name: "平安银行",
+                  point: "K5",
+                  level: "A",
+                  group4: "三接四阴",
+                  entry_price: 10,
+                  auction_pct: 3,
+                  sealed: false,
+                  streak_h: 1,
+                  exit_date: "2026-11-24",
+                  exit_price: 9.5,
+                  exit_reason: "limit_down_defer",
+                  ret_pct: -5,
+                  touch: null,
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    expect(html).toContain("跌停顺延·尾盘卖");
+    expect(html).toContain("炸板");
   });
 
   it("marks overlap trades 持仓中 and excludes them from point summary", () => {

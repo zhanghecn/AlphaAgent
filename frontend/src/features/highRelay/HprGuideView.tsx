@@ -107,27 +107,115 @@ export function HprGuideView() {
   const mechanicGroups = rules.rules.filter(
     (g) => g.group !== "A" && g.group !== "B" && g.group !== "C",
   );
+  const buyRule = rules.rules.find((g) => g.group === "buy")?.items ?? [];
+  const sellRule = rules.rules.find((g) => g.group === "sell")?.items ?? [];
+  const avoidRule = rules.rules.find((g) => g.group === "avoid")?.items ?? [];
   return (
     <div className="space-y-4">
       <section className="rounded-lg border px-4 py-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-sm font-semibold">高位接力 · 规则定稿 {rules.rules_version}</span>
           <span className="text-xs text-muted-foreground">
-            强市组八条(A1~C3)+ 弱市组五条(K 系)——按行情自动切换,当前启用见下方「动态口诀组」
+            二接三＝昨 2 连板今天接第 3 板；三接四＝昨 3 连板接第 4 板；阴/阳地基＝首板前一日收阴/收阳
           </span>
         </div>
-        <div className="mt-2 border-t pt-2 text-xs leading-5 text-muted-foreground">
-          术语：<span className="font-medium text-foreground">二接三</span>＝昨 2 连板今天接第 3 板（看一板/二板）；
-          <span className="font-medium text-foreground">三接四</span>＝昨 3 连板今天接第 4 板（看三板/二板）；
-          <span className="font-medium text-foreground">阴/阳地基</span>＝首板前一日收阴/收阳——同诀换地基常全灭，A/B 由此分。
+      </section>
+
+      {/* v7.36 买卖纪律置顶、一屏可见(主人「文字太多关键内容反而看不到」):
+          只放规则原文(后端 RULES buy/sell/avoid 单源),依据全部收进底部「更多」折叠 */}
+      <section className="rounded-lg border border-primary/40 p-4" aria-label="买卖纪律">
+        <div className="grid gap-4 lg:grid-cols-[1fr_1.3fr]">
+          <div className="space-y-3">
+            <div>
+              <div className="mb-0.5 text-xs font-semibold text-rise">买</div>
+              {buyRule.map((it) => (
+                <p key={it.no} className="text-sm leading-6">{it.rule}</p>
+              ))}
+            </div>
+            <div>
+              <div className="mb-0.5 text-xs font-semibold text-fall">不碰</div>
+              <ul className="list-disc space-y-0.5 pl-5 text-sm leading-6">
+                {avoidRule.map((it) => <li key={it.no}>{it.rule}</li>)}
+              </ul>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              换手心法：二接三看二板换手（阳锁阴活），三接四先看三板换手，一板换手永远不用看。
+            </p>
+          </div>
+          <div className="rounded-md bg-primary/5 px-3 py-2">
+            <div className="mb-0.5 text-xs font-semibold text-amber-600">卖（买入次日起）</div>
+            {sellRule.map((it) => (
+              <p key={it.no} className="whitespace-pre-line text-sm leading-6">{it.rule}</p>
+            ))}
+          </div>
         </div>
+      </section>
+
+      {/* 速查表:13 条总表(组标题行分区),成绩=物化成交口径 */}
+      <section className="rounded-lg border p-4" aria-label="口诀速查表">
+        <div className="mb-1 text-sm font-semibold">
+          口诀速查表 · 全部 13 条
+          <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">成绩＝成交口径·全时段</span>
+        </div>
+        <div className="mb-2 text-xs text-muted-foreground">
+          用法：看地基阴阳 → 看板位 → 对照今天开。
+          <span className="font-medium text-primary">点口诀名可展开该口诀的历史票。</span>
+        </div>
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="border-b text-left text-xs text-muted-foreground">
+              <th className="py-1.5 pr-3 font-medium">口诀</th>
+              <th className="py-1.5 pr-3 font-medium">组</th>
+              <th className="py-1.5 pr-3 font-medium">一板</th>
+              <th className="py-1.5 pr-3 font-medium">二板</th>
+              <th className="py-1.5 pr-3 font-medium">三板</th>
+              <th className="py-1.5 pr-3 font-medium">今天开</th>
+              <th className="py-1.5 pr-3 font-medium">地基日</th>
+              <th className="py-1.5 text-right font-medium">成绩(E3)</th>
+            </tr>
+          </thead>
+          <tbody className="tabular-nums">
+            <tr className="border-b-2 border-muted/40">
+              <td className="py-1 pr-3 text-[11px] font-semibold text-muted-foreground" colSpan={8}>
+                强市组（A1~C3 八条；B1·转温单列通用组）
+              </td>
+            </tr>
+            {rules.cheat_rows.map((r) => renderCheatRow(r))}
+            <tr className="border-b-2 border-muted/40">
+              <td className="py-1 pr-3 text-[11px] font-semibold text-violet-500/80" colSpan={8}>
+                弱市组（K 系）——三板换手池先看地基阴阳：阴 K 走 K2/K5、阳 K 走 K4，今开 3~6 温开不碰
+              </td>
+            </tr>
+            {rules.weak_cheat_rows.map((r) => renderCheatRow(r))}
+            <tr className="border-b-2 border-muted/40">
+              <td className="py-1 pr-3 text-[11px] font-semibold text-emerald-500/90" colSpan={8}>
+                通用组（K5 与 B1·转温跨行情常开）
+              </td>
+            </tr>
+            {(rules.common_cheat_rows ?? []).map((r) => renderCheatRow(r, "通用组"))}
+          </tbody>
+        </table>
+        {selected ? (
+          <HprKoujueTradesPanel
+            key={`${selected.no}-${selected.sub ?? ""}`}
+            point={selected.no}
+            sub={selected.sub}
+            label={selected.label}
+            data={koujueTrades.data}
+            isLoading={koujueTrades.isLoading}
+            isError={koujueTrades.isError}
+            onRetry={() => void koujueTrades.refetch()}
+            onClose={() => setSelected(null)}
+            alwaysOn={query.data?.dyn_always_on ?? []}
+          />
+        ) : null}
       </section>
 
       <section className="rounded-lg border border-primary/40 p-4" aria-label="获取最新口诀">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <span className="text-sm font-semibold">动态口诀组</span>
           <span className="text-xs text-muted-foreground">
-            近一年哪组口诀赚得多，就用哪组（每月末看一次；胜率收益动态计算）
+            近一年哪组口诀赚得多，就用哪组（每月末看一次）
           </span>
           <button
             type="button"
@@ -192,117 +280,40 @@ export function HprGuideView() {
         ) : null}
       </section>
 
-      {/* v7.13 速查表合一(主人「精简」指令): 原「强市速查表/弱市速查表/动态组current_rows」
-          三张同构表(31行,70%重复)合并为一张 13 条总表——组标题行分区, 板位看「组」列;
-          动态成绩(近窗/近2年)由上方动态口诀组卡片与口诀近况承担, 表内只放定型成绩 */}
-      <section className="rounded-lg border p-4" aria-label="口诀速查表">
-        <div className="mb-1 text-sm font-semibold">
-          口诀速查表 · 全部 13 条
-          <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">成绩列＝定型段 E3；最新合计看回测</span>
-        </div>
-        <div className="mb-2 text-xs text-muted-foreground">
-          昨天恰好 2/3 连板、今天冲下一板——两组口诀按行情自动切换（看上方「动态口诀组」）；
-          用法：看地基阴阳 → 看板位 → 对照今天开。
-          <span className="ml-1 font-medium text-primary">点口诀名可展开该口诀的历史票。</span>
-        </div>
-        {/* v7.10 三板换手池分流总纲(阴阳分流版):第一判据=地基K线阴体阳体(K2/K5 要阴、
-            K4 要阳),第二判据=今天开;阴阳各走各路(主人 2026-10-07 撞金种子酒判定冲突后定稿) */}
-        <div className="mb-2 rounded-md bg-violet-500/5 px-3 py-2 text-xs leading-5 text-violet-500/90 ring-1 ring-violet-500/20">
-          三板换手池的票，<span className="font-semibold">第一眼看地基K线阴阳</span>——
-          阴K走 K2/K5，阳K走 K4，一票只落一条路：
-          阴地基：今开 <span className="font-mono">6~9</span> 强开查 K2(三换10~15 × 地基要干净)，今开 <span className="font-mono">6~9.5</span> 也查 K5(二板贴零 × 前波=0,通用组窗到9.5)；
-          阳地基：今开 <span className="font-mono">0~3</span> 弱开查 K4(三换12~20 × 一板要放量)，今开 <span className="font-mono">3~6</span> 温开不碰(毒)。
-        </div>
-        <table className="w-full border-collapse text-sm">
-          <thead>
-            <tr className="border-b text-left text-xs text-muted-foreground">
-              <th className="py-1.5 pr-3 font-medium">口诀</th>
-              <th className="py-1.5 pr-3 font-medium">组</th>
-              <th className="py-1.5 pr-3 font-medium">一板</th>
-              <th className="py-1.5 pr-3 font-medium">二板</th>
-              <th className="py-1.5 pr-3 font-medium">三板</th>
-              <th className="py-1.5 pr-3 font-medium">今天开</th>
-              <th className="py-1.5 pr-3 font-medium">地基日</th>
-              <th className="py-1.5 font-medium">成绩(E3)</th>
-            </tr>
-          </thead>
-          <tbody className="tabular-nums">
-            <tr className="border-b-2 border-muted/40">
-              <td className="py-1 pr-3 text-[11px] font-semibold text-muted-foreground" colSpan={8}>
-                强市组（A1~C3 八条，B1·转温单列通用组）
-              </td>
-            </tr>
-            {rules.cheat_rows.map((r) => renderCheatRow(r))}
-            <tr className="border-b-2 border-muted/40">
-              <td className="py-1 pr-3 text-[11px] font-semibold text-violet-500/80" colSpan={8}>
-                弱市组（K 系四条，2020-22 弱市时代定型；2023 起参考成绩见回测页）
-              </td>
-            </tr>
-            {rules.weak_cheat_rows.map((r) => renderCheatRow(r))}
-            <tr className="border-b-2 border-muted/40">
-              <td className="py-1 pr-3 text-[11px] font-semibold text-emerald-500/90" colSpan={8}>
-                通用组（K5 与 B1·转温跨时代常开；成绩仍计入原所属组参与切换）
-              </td>
-            </tr>
-            {(rules.common_cheat_rows ?? []).map((r) => renderCheatRow(r, "通用组"))}
-          </tbody>
-        </table>
-        {selected ? (
-          <HprKoujueTradesPanel
-            key={`${selected.no}-${selected.sub ?? ""}`}
-            point={selected.no}
-            sub={selected.sub}
-            label={selected.label}
-            data={koujueTrades.data}
-            isLoading={koujueTrades.isLoading}
-            isError={koujueTrades.isError}
-            onRetry={() => void koujueTrades.refetch()}
-            onClose={() => setSelected(null)}
-            alwaysOn={query.data?.dyn_always_on ?? []}
-          />
-        ) : null}
-        <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
-          换手心法：二接三看二板换手（阳锁阴活），三接四先看三板换手，一板换手永远不用看；
-          盘中首次触涨停价打（低吸类低开直接买），开盘≥9.5%顶格不命中；
-          炸板次日走（T+1，一字跌停顺延），封住拿到断板（15日兜底）。
-          不挑就买是亏的（强市对照 41%/-1.5、弱市同期 1934 笔均-1.34），其余一概不碰。
-        </p>
-      </section>
+      {/* v7.36 低频区合一折叠:图解/口诀卡全文/切换算法/依据/同花顺条件/留档/锚点/风险——
+          默认收起,日常只看上方买卖纪律+一张总表 */}
+      <section className="rounded-lg border p-4" aria-label="更多">
+        <details>
+          <summary className="cursor-pointer text-sm font-semibold">
+            更多：地基姿态图解 / 口诀卡全文 / 切换算法 / 规则依据 / 同花顺条件 / 留档 / 锚点 / 风险
+          </summary>
 
-      <section className="rounded-lg border p-4" aria-label="地基姿态图解">
-        <div className="mb-1 text-sm font-semibold">
-          什么样的弱票能接？——看启动前一天K线站在哪
-        </div>
-        <div className="mb-2 text-xs text-muted-foreground">
-          「地基日」＝首板开始涨的前一天（这波上涨是从它身上起步的，所以叫地基）。
-          捡尸 B2、贴零温开 B3 专挑前两天走弱的票，弱票接不接，就看地基牢不牢——
-          一眼看法：调出K线，把箭头指的那根（地基日）和紫色的 20 日均线比位置——
-          整根K线悬在线上方 ≥2%＝<b>站线上</b>（有人扛着，✅接）；
-          均线从K线中间穿过＝<b>骑线</b>（多空还在抢，✅接）；
-          K线贴着线不到 2%＝<b>贴线</b>（死水没人管，❌不接）；
-          整根K线全在线下方＝<b>掉线下</b>（没人救，❌不接）。
-          一句话：弱票只接「有人守」的，不接「没人管」的。
-          四张图＝真实特征票K线（地基日前12根~买入日）。
-        </div>
-        {rules.pose_cases && rules.pose_cases.length > 0 ? (
-          <div className="grid gap-3 md:grid-cols-2">
-            {rules.pose_cases.map((c) => (
-              <div key={`${c.name}-${c.date}`} className="rounded-md border p-2">
-                <div className="mb-1 flex items-baseline gap-2">
-                  <span className="text-xs font-semibold">
-                    {c.pose}{c.pose === "站线上" || c.pose === "骑线" ? "（✅接）" : "（❌不接）"}
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {c.name} {c.date.slice(2)} {c.e3 != null ? `${c.e3 > 0 ? "+" : ""}${c.e3.toFixed(1)}%` : ""}
-                  </span>
+          <div className="mt-3 text-sm font-semibold">什么样的弱票能接？——看地基日K线站在哪</div>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            「地基日」＝首板开始涨的前一天。捡尸 B2、贴零温开 B3 只接「有人守」的：
+            整根K线悬在 20 日线上方 ≥2%＝<b>站线上</b>（✅接）；均线从K线中间穿过＝<b>骑线</b>（✅接）；
+            K线贴线不到 2%＝<b>贴线</b>（❌不接）；整根在线下方＝<b>掉线下</b>（❌不接）。
+            四张图＝真实特征票K线（地基日前12根~买入日）。
+          </p>
+          {rules.pose_cases && rules.pose_cases.length > 0 ? (
+            <div className="mt-2 grid gap-3 md:grid-cols-2">
+              {rules.pose_cases.map((c) => (
+                <div key={`${c.name}-${c.date}`} className="rounded-md border p-2">
+                  <div className="mb-1 flex items-baseline gap-2">
+                    <span className="text-xs font-semibold">
+                      {c.pose}{c.pose === "站线上" || c.pose === "骑线" ? "（✅接）" : "（❌不接）"}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {c.name} {c.date.slice(2)} {c.e3 != null ? `${c.e3 > 0 ? "+" : ""}${c.e3.toFixed(1)}%` : ""}
+                    </span>
+                  </div>
+                  <PoseCaseChart c={c} />
+                  <p className="mt-1 text-[11px] leading-4 text-muted-foreground">{c.note}</p>
                 </div>
-                <PoseCaseChart c={c} />
-                <p className="mt-1 text-[11px] leading-4 text-muted-foreground">{c.note}</p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <pre className="overflow-x-auto rounded-md bg-muted/40 p-3 font-mono text-xs leading-5">{`   ①站线上(有人扛)    ②骑线(有人争)     ③贴线(死水)      ④掉线下(没人救)
+              ))}
+            </div>
+          ) : (
+            <pre className="overflow-x-auto rounded-md bg-muted/40 p-3 font-mono text-xs leading-5">{`   ①站线上(有人扛)    ②骑线(有人争)     ③贴线(死水)      ④掉线下(没人救)
                           ┃
       ┃                   ┃                ┃
       ┃                   ┃                ┃
@@ -312,79 +323,61 @@ export function HprGuideView() {
                           ┃                                 ┃
  最低价离线≥2%        线拦腰穿过K线      最低价贴线<2%      最高价也在线下
       ✅接                ✅接              ❌不接             ❌不接`}</pre>
-        )}
+          )}
 
-      </section>
-
-      {/* v7.13 低频区折叠(主人「精简」指令): 口诀卡全文/机制逐条/留档/锚点默认收起,
-          日常速查只看上方一张总表 */}
-      <section className="rounded-lg border p-4" aria-label="强市组口诀卡">
-        <details>
-          <summary className="cursor-pointer text-sm font-semibold">
-            口诀卡全文 · 八条（口诀原文 + 成绩 + 主力怎么想）
-          </summary>
-        <div className="mt-3 grid gap-3 lg:grid-cols-2">
-          {schemeCards.map((it, i) => {
-            const pk = POINT_ORDER[i] ?? String(i);
-            const style = GROUP_STYLES[pk] ?? GROUP_STYLES.pool;
-            const ruleText = it.rule.replace(/^[^:]+:\s*/, "");
-            return (
-              <div key={pk} className="rounded-md border px-3 py-2.5">
-                <div className="mb-1.5 flex flex-wrap items-center gap-2">
-                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${style.badge}`}>
-                    {pk}
-                  </span>
-                  <span className="text-sm font-semibold">
-                    {rules.point_names?.[pk] ?? pk}
-                  </span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
-                    {rules.point_boards?.[pk]}
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {GROUP_STYLES[it.group]?.label}
-                    {rules.point_boards?.[pk] === "打4板" ? "·三接四" : "·二接三"}
-                  </span>
-                  <span className="ml-1 font-mono text-[11px] text-primary">
-                    {rules.point_stats?.[pk]}
-                  </span>
-                  <span className="ml-auto">
-                    <CopyThsConditionsButton
-                      conditions={rules.ths_pool_conditions[pk]}
-                      label="复制条件"
-                      className="h-6 px-2"
-                    />
-                  </span>
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">口诀卡全文（口诀原文 + 成绩 + 主力怎么想）</div>
+          <div className="mt-2 grid gap-3 lg:grid-cols-2">
+            {schemeCards.map((it, i) => {
+              const pk = POINT_ORDER[i] ?? String(i);
+              const style = GROUP_STYLES[pk] ?? GROUP_STYLES.pool;
+              const ruleText = it.rule.replace(/^[^:]+:\s*/, "");
+              return (
+                <div key={pk} className="rounded-md border px-3 py-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                    <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${style.badge}`}>
+                      {pk}
+                    </span>
+                    <span className="text-sm font-semibold">
+                      {rules.point_names?.[pk] ?? pk}
+                    </span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+                      {rules.point_boards?.[pk]}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {GROUP_STYLES[it.group]?.label}
+                      {rules.point_boards?.[pk] === "打4板" ? "·三接四" : "·二接三"}
+                    </span>
+                    <span className="ml-1 font-mono text-[11px] text-primary">
+                      {rules.point_stats?.[pk]}
+                    </span>
+                    <span className="ml-auto">
+                      <CopyThsConditionsButton
+                        conditions={rules.ths_pool_conditions[pk]}
+                        label="复制条件"
+                        className="h-6 px-2"
+                      />
+                    </span>
+                  </div>
+                  <p className="whitespace-pre-line font-mono text-sm leading-6 text-foreground">{ruleText}</p>
+                  <div className="mt-1 text-xs leading-5">
+                    <span className="text-muted-foreground">成绩:</span>
+                    {it.evidence.split("\n").map((ln, j) => (
+                      <div key={j} className={j === 0 ? "font-medium text-foreground" : "pl-3 text-muted-foreground"}>
+                        {ln}
+                      </div>
+                    ))}
+                  </div>
+                  {rules.point_psycho?.[pk] ? (
+                    <p className="mt-1 whitespace-pre-line text-xs leading-5 text-muted-foreground">
+                      主力怎么想:{rules.point_psycho[pk]}
+                    </p>
+                  ) : null}
                 </div>
-                <p className="whitespace-pre-line font-mono text-sm leading-6 text-foreground">{ruleText}</p>
-                <div className="mt-1 text-xs leading-5">
-                  <span className="text-muted-foreground">成绩:</span>
-                  {it.evidence.split("\n").map((ln, j) => (
-                    <div key={j} className={j === 0 ? "font-medium text-foreground" : "pl-3 text-muted-foreground"}>
-                      {ln}
-                    </div>
-                  ))}
-                </div>
-                {rules.point_psycho?.[pk] ? (
-                  <p className="mt-1 whitespace-pre-line text-xs leading-5 text-muted-foreground">
-                    主力怎么想:{rules.point_psycho[pk]}
-                  </p>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-        </details>
-      </section>
+              );
+            })}
+          </div>
 
-      <section className="rounded-lg border p-4" aria-label="机制逐条">
-        <details>
-          <summary className="cursor-pointer text-sm font-semibold">
-            机制逐条（口诀切换算法 / 池 / 回避 / 买 / 卖）
-          </summary>
-
-        {/* ── v7.16 口诀切换算法(主人「把口诀计算的规则算法写上去」): 动态组怎么算 ── */}
-        <div className="mt-3 rounded-md border bg-muted/30 px-4 py-3.5">
-          <div className="text-base font-semibold">口诀怎么算出来的 —— 每月初算一次的切换算法</div>
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">口诀怎么算出来的 —— 每月初算一次的切换算法</div>
           <p className="mt-1.5 text-sm leading-7">
             全部口诀分两组：<span className="font-medium">强市组八条(A1~C3)</span> 与{" "}
             <span className="font-medium">弱市组四条(K 系)</span>。每月初用「上月末为止」的数据算一遍，哪组强整组启用；
@@ -423,43 +416,35 @@ export function HprGuideView() {
             判这个月只用这个月之前的数据，当月成绩不进当月判定。六年半实测只切过两次：
             2020-03 起用弱市组、2023-06 起用强市组（当前）。
           </div>
-        </div>
 
-        {/* ── 池/回避/买/卖 机制组(v7.16 字体放大+卡片化, 后端 RULES 单源) ── */}
-        <div className="mt-4 space-y-3">
-          {mechanicGroups.map((g) => {
-            const style = GROUP_STYLES[g.group] ?? GROUP_STYLES.pool;
-            return (
-              <div key={g.title} className="rounded-md border px-4 py-3">
-                <div className="mb-2 flex items-center gap-2">
-                  <span className={`rounded px-2 py-0.5 text-xs font-medium ${style.badge}`}>
-                    {style.label}
-                  </span>
-                  <span className="text-sm font-medium">{g.title}</span>
+          <div className="mt-4 space-y-3">
+            {mechanicGroups.map((g) => {
+              const style = GROUP_STYLES[g.group] ?? GROUP_STYLES.pool;
+              return (
+                <div key={g.title} className="rounded-md border px-4 py-3">
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className={`rounded px-2 py-0.5 text-xs font-medium ${style.badge}`}>
+                      {style.label}
+                    </span>
+                    <span className="text-sm font-medium">{g.title}——规则依据</span>
+                  </div>
+                  <ul className="space-y-2">
+                    {g.items.map((it) => (
+                      <li key={it.no} className="whitespace-pre-line text-sm leading-6">
+                        <span className="font-mono text-muted-foreground">{it.no}.</span> {it.rule}
+                        <span className="mt-0.5 block pl-6 text-[13px] leading-6 text-muted-foreground">
+                          依据:{it.evidence}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="space-y-2">
-                  {g.items.map((it) => (
-                    <li key={it.no} className="whitespace-pre-line text-sm leading-6">
-                      <span className="font-mono text-muted-foreground">{it.no}.</span> {it.rule}
-                      <span className="mt-0.5 block pl-6 text-[13px] leading-6 text-muted-foreground">
-                        依据:{it.evidence}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
-        </details>
-      </section>
+              );
+            })}
+          </div>
 
-      <section className="rounded-lg border p-4">
-        <details>
-          <summary className="cursor-pointer text-sm font-semibold">
-            附:同花顺动态板块条件串(盘前手工筛选备用,点击展开)
-          </summary>
-          <div className="mt-3 space-y-3">
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">同花顺动态板块条件串（盘前手工筛选备用）</div>
+          <div className="mt-2 space-y-3">
             {POINT_ORDER.map((pk) => (
               <div key={pk}>
                 <div className="mb-1 flex items-center gap-2 text-xs">
@@ -483,28 +468,13 @@ export function HprGuideView() {
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
             {rules.intraday_playbook.map((line) => <li key={line}>{line}</li>)}
           </ol>
-        </details>
-      </section>
 
-      <section className="rounded-lg border p-4" aria-label="留档未收编">
-        <details>
-          <summary className="cursor-pointer text-sm font-semibold">留档未收编（防翻案）</summary>
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">留档未收编（防翻案）</div>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
             {rules.falsified_rules.map((line) => <li key={line}>{line}</li>)}
           </ul>
-        </details>
-      </section>
 
-      <section className="rounded-lg border p-4" aria-label="风险声明">
-        <div className="mb-2 text-sm font-semibold">风险声明</div>
-        <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-          {rules.risk_notes.map((line) => <li key={line}>{line}</li>)}
-        </ul>
-      </section>
-
-      <section className="rounded-lg border p-4" aria-label="验收锚点">
-        <details>
-          <summary className="cursor-pointer text-sm font-semibold">验收锚点与案例门禁（研究核对用）</summary>
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">验收锚点与案例门禁（研究核对用）</div>
           <div className="mt-2 grid gap-3 lg:grid-cols-2">
             <div>
               <div className="mb-1 text-xs text-muted-foreground">研究定稿数字(回测对账基准)</div>
@@ -527,6 +497,11 @@ export function HprGuideView() {
               </ul>
             </div>
           </div>
+
+          <div className="mt-4 border-t pt-3 text-sm font-semibold">风险声明</div>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+            {rules.risk_notes.map((line) => <li key={line}>{line}</li>)}
+          </ul>
         </details>
       </section>
     </div>

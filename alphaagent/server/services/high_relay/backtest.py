@@ -8,11 +8,12 @@
   开盘≥9.5% 顶格一律不命中=正常开盘口径)
 - 收益主算法(E0/锚点口径) = 持有到首次不再涨停日收盘,15 个交易日兜底;
   胜率 = 次日收盘收益≥0(研究「好票」口径:炸板次日涨回=好票,恰平也算);未完不进统计
-- 产品卖出纪律(E3) = 买入日没封住→次日走;封住→E0;v6.5 退出价=退出日收盘价
-  (去 v4.3 中间价美化:尾盘 14:57 只有收盘价),收盘跌停仅一字死封顺延(v6.7:其余按
-  跌停价卖出——跌停日69%是水上回落封,封死前有出走机会);v6.4 增 D+2 深开竞价卖
-- 执行口径 = E0(持有到断板,收盘) vs E3(炸板次日走/封住→断板日,退出价=收盘价,
-  跌停仅一字死封顺延)对比;链式方案无首刻过滤(研究口径=触板即买),触板时刻表不再参与判定
+- 产品卖出纪律(E3,v7.36,实现=exit_rules.e3_exit,与实时记账共用) = 买入日次日起每天
+  只看尾盘一眼:封住涨停→继续拿;尾盘封死跌停(收盘=跌停价)=卖不出去,顺延次日尾盘;
+  其余情形尾盘(收盘价)卖;15 个交易日兜底。两个提前跑只看连板高度:8 板以上偏弱开(开盘<+3%)
+  →竞价直接卖;6 板以上非深开(>-5%)盘中跌破昨收 -8%→立马卖。炸板与封住从次日起同一套判定
+- 执行口径 = E0(持有到断板,收盘) vs E3(E0+跌停顺延+两条提前跑)对比;
+  链式方案无首刻过滤(研究口径=触板即买),触板时刻表不再参与判定
 统计口径: avg_pct=次日收%均值;win=次日收%≥0占比(=研究好票率);bw_pct=持有到断板均值;
 bw_median=中位;e3_pct/e3_win=产品卖出纪律口径;锚点数字=研究定稿。
 双口径(v6.1):点成绩/锚点/分年=全信号研究口径(信号质量与资金占用无关);
@@ -32,6 +33,7 @@ from sqlalchemy import select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import contracts, pool as pool_mod, repository
+from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
 REPLAY_START = pd.Timestamp("2023-01-01")   # 报告主统计起点(强市组锚点窗口,不变)
 EVENTS_START = pd.Timestamp("2020-01-01")   # 事件回放起点(v7.1 题库扩弱市组:20-22段出K系题)
@@ -87,10 +89,10 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         "coverage": coverage,
         "caliber": ("日线口径:昨日恰好2/3连板,当日最高价触涨停价(=昨收×1.10)按涨停价买,"
                     "一字全天不开排除(T字可买);E0=持有到首次断板日收盘(15日兜底,锚点口径),"
-                    "E3=炸板次日走/封住→断板日,退出价=退出日收盘价(尾盘只有收盘价);"
-                    "收盘跌停仅全天一字死封顺延次日开盘,其余按跌停价卖出(v6.7:跌停日"
-                    "69%是水上回落封,封死前有走的机会);"
-                    "v6.4:D+1封住后D+2开盘≤-5%集合竞价直接卖(高位出货车,不等断板确认);"
+                    "E3=买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘"
+                    "(顺延日同样看这三条)、其余尾盘按收盘价卖;"
+                    "提前跑只看连板高度:8板以上偏弱开(开盘<+3%)竞价直接卖,"
+                    "6板以上非深开(>-5%)盘中跌破昨收-8%立马卖;"
                     "胜率=次日收盘收益≥0;"
                     "无滑点,日线未复权。池=昨日2/3连板全量(雷达),出手=链式八方案命中(正常开盘口径)。"
                     "双口径(v6.1):点成绩/锚点=全信号研究口径;净值曲线/交割单收益汇总=可执行口径"
@@ -361,6 +363,8 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         bars[f"n{k}_high"] = g["high_price"].shift(-k)
         bars[f"n{k}_low"] = g["low_price"].shift(-k)
         bars[f"n{k}_is_lim"] = g["is_lim"].shift(-k)
+        bars[f"n{k}_is_dnlim"] = g["is_dnlim"].shift(-k)
+        bars[f"n{k}_open_dnlim"] = g["open_dnlim"].shift(-k)
 
     # 事件 = 昨日恰好 2/3 连板 × 当日触板 × 非一字全天(研究 ev_mask 口径);
     # v7.1 起回放 2020-01(题库弱市组段),报告主统计在 assemble_report 过滤回 2023+
@@ -433,80 +437,29 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             exit_idx = i + MAX_K
             capped = True
         unfinished_e0 = exit_e0 != exit_e0
-        # E3 退出价(v4.3 起)= max(退出日收盘, (退出日高+低)/2)(主人2026-09-28拍板):
-        # 中间价保底,收盘更高按实际收盘算(尾盘卖出≈收盘价,可执行不吃亏);
-        # 判别器不稀释(口诀-miss均收差9.58→9.77)。v4.2=T+1:封住→断板日,
-        # 炸板→次日(当天卖不了),一字跌停锁死(高=低全天一价)顺延首个开板日。
-        # v6.4 卖出纪律升级(主人2026-10-03拍板,十方案保守口径对比唯一不降均值
-        # 还减大亏): D+1 封住后, D+2 开盘≤-5%(高位出货车, 触发样本0%回封62%砸停)
-        # → 集合竞价直接卖(开盘价), 不等断板确认(理想口径-0.08微损换保守口径
-        # +0.10+大亏25→23, 欢瑞/国芳类跌停顺延连环坑被救回7~12点/笔)。
-        def _defer(k0: int, dn_close: float) -> tuple[float, int | None, str]:
-            """收盘≈跌停(容差1分):排队卖不出,顺延次日开盘卖(一字跌停续顺延,15日兜底)。"""
-            pc = dn_close
-            for j in range(k0 + 1, MAX_K + 1):
-                jo = float(bars[f"n{j}_open"].iat[i])
-                if jo != jo:
-                    break
-                jh = float(bars[f"n{j}_high"].iat[i])
-                jl = float(bars[f"n{j}_low"].iat[i])
-                jc = float(bars[f"n{j}_close"].iat[i])
-                if jo == jh == jl == jc and (jc / pc - 1) <= -0.095:
-                    pc = jc
-                    continue
-                return float(jo), i + j, "limit_down_defer"
-            if pd.isna(bars[f"n{MAX_K}_close"].iat[i]):
-                return np.nan, None, "limit_down_pending"
-            return dn_close, i + k0, "limit_down_locked"
-
-        if sealed:
-            d2o = bars["n2_open"].iat[i]
-            d1c = bars["n1_close"].iat[i]
-            if (hold_days is not None and hold_days >= 2 and d2o == d2o
-                    and d1c == d1c and (d2o / d1c - 1) <= -0.05):
-                exit_e3, e3_date = float(d2o), i + 2
-                e3_reason = "d2_deep_open_sell"
-            elif hold_days is not None:
-                # v6.5 退出价=断板日收盘价(去 v4.3 中间价美化:尾盘卖出≈收盘价,
-                # 中间价是拿不到的纸面,171 笔里 49 笔收盘在下半区虚高~1点/笔均值;
-                # 主人 2026-10-03 定调收盘价评估);收盘≈跌停→顺延次日开盘
-                exit_e3, e3_date = float(exit_e0), exit_idx
-                e3_reason = ("next_close_fail" if hold_days == 1 else
-                             ("max_hold_close" if capped else "break_close"))
-                hd0 = int(hold_days)
-                prev0 = (float(bars[f"n{hd0 - 1}_close"].iat[i]) if hd0 > 1
-                         else float(bars["limit_price"].iat[i]))
-                # v6.7: 仅一字死封(全天一价跌停)才顺延; 其余收盘跌停按跌停价计
-                # (跌停日 69% 是水上回落封, 封死前用户有出走机会, 主人 2026-10-03
-                # 定调按跌停价卖出——排队/尾盘割肉都能拿到跌停价附近)
-                k0o = float(bars[f"n{hd0}_open"].iat[i])
-                k0h = float(bars[f"n{hd0}_high"].iat[i])
-                k0l = float(bars[f"n{hd0}_low"].iat[i])
-                if (float(exit_e0) <= prev0 * 0.905 + 0.011
-                        and k0o == k0h and k0h == k0l
-                        and abs(k0o - float(exit_e0)) <= 0.011):
-                    exit_e3, e3_date, e3_reason = _defer(hd0, float(exit_e0))
-            else:  # 数据尾部未完(封住但后续日线未出):保持 NaN/None
-                exit_e3, e3_date, e3_reason = np.nan, None, None
-        else:
-            exit_e3, e3_date, e3_reason = np.nan, None, None
-            prev_c = float(cols["close_price"][i])
-            for k in range(1, MAX_K + 1):
-                ko = float(bars[f"n{k}_open"].iat[i])
-                kc = float(bars[f"n{k}_close"].iat[i])
-                if kc != kc:
-                    break
-                kh = float(bars[f"n{k}_high"].iat[i])
-                kl = float(bars[f"n{k}_low"].iat[i])
-                locked = ko == kc == kh == kl and (kc / prev_c - 1) <= -0.095
-                prev_c = kc
-                if locked:
-                    continue  # 一字跌停锁死:排队也卖不掉,顺延(v6.7 仅此顺延)
-                # v6.7: 非一字跌停收盘按跌停价计(封死前用户有走的机会)
-                exit_e3 = float(kc)
-                e3_date = i + k
-                e3_reason = "break_day_close"
+        # E3 产品卖出纪律(exit_rules.e3_exit 唯一实现,与 eod_finalize 共用):
+        # 买入日次日起每天只看尾盘——涨停继续拿/封死跌停卖不出去顺延次日尾盘/其余收盘卖;
+        # 8 板以上偏弱开竞价卖、6 板以上非深开盘中破昨收 -8% 立马卖(只看连板高度)。
+        exit_days: list[ExitDay] = []
+        for k in range(1, MAX_K + 1):
+            kc = bars[f"n{k}_close"].iat[i]
+            if kc != kc:
                 break
+            prev_c = (float(cols["close_price"][i]) if k == 1
+                      else float(bars[f"n{k - 1}_close"].iat[i]))
+            exit_days.append(ExitDay(
+                open=float(bars[f"n{k}_open"].iat[i]), low=float(bars[f"n{k}_low"].iat[i]),
+                close=float(kc), prev_close=prev_c,
+                limit_up=bool(bars[f"n{k}_is_lim"].iat[i]),
+                limit_down=bool(bars[f"n{k}_is_dnlim"].iat[i]),
+                open_at_limit_down=bool(bars[f"n{k}_open_dnlim"].iat[i])))
+        e3 = e3_exit(sealed, n_board, exit_days)
+        if e3.unfinished:
+            exit_e3, e3_date, e3_reason = np.nan, None, None
+        else:
+            exit_e3 = float(e3.price)
+            e3_date = i + int(e3.offset)
+            e3_reason = e3.reason
         unfinished = pd.isna(exit_e3) or e3_date is None
         e3_exit_date = None
         if not unfinished and e3_date is not None:
@@ -704,8 +657,8 @@ def _execution_caliber(done: pd.DataFrame) -> dict[str, object]:
                 "yearly": yearly}
 
     return {
-        "caliber": ("E0=持有到断板(研究锚点口径,收盘);E3=炸板次日走/封住→断板日,"
-                    "退出价=退出日收盘价,收盘≈跌停排队卖不出→顺延次日开盘(v6.5);"
+        "caliber": ("E0=持有到断板(研究锚点口径,收盘);E3=同一套尾盘判定+封死跌停顺延"
+                    "+两条提前跑(8板以上偏弱开竞价卖/6板以上非深开盘中破-8%卖);"
                     "可执行口径=同票 E3 持仓未退时的新信号不成交(轻仓一票一份,v6.1)"),
         "subsets": [
             row("方案命中全部·E0", hit),
@@ -800,9 +753,9 @@ def _radar_stats(done: pd.DataFrame) -> dict[str, object]:
 def _ledger_days(trades: pd.DataFrame, touch_map: dict | None = None) -> list[dict[str, object]]:
     """全历史模拟交割单(方案点命中口径,全点合并,不限仓位不限天数;月份筛选由 API 层切片)。
 
-    退出 = 产品卖出纪律(E3):炸板次日走/封住→断板日(15日兜底),退出价=退出日收盘价
-    (v6.5 去中间价美化;收盘跌停仅一字死封顺延、其余按跌停价,v6.7);
-    收益=E3单一口径(与规则说明一致,不再下发研究口径E0)。
+    退出 = 产品卖出纪律(E3):买入次日起每天只看尾盘——涨停继续拿、封死跌停卖不出去
+    顺延次日尾盘、其余尾盘按收盘价卖(15日兜底);收益=E3单一口径(与规则说明一致,
+    不再下发研究口径E0)。
     touch: {(vt_symbol, 买入日): 'HH:MM'} 首触板15分钟末刻;无数据=None(2024-08前)。
     overlap = 同票持仓重叠(前笔 E3 未退,真实买不进):行保留展示,收益汇总不计入(v6.1)。
     """

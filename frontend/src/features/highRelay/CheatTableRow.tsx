@@ -84,8 +84,9 @@ export function CheatTableRow({
         {row.b3}
       </td>
       <td className={cn("py-1.5 pr-3 font-mono font-semibold whitespace-nowrap rounded", fail("today") ? ["text-fall", FAIL_TD] : "text-primary")}>{row.today}</td>
-      <td className={cn("py-1.5 pr-3 font-mono whitespace-nowrap rounded text-muted-foreground", fail("ground") && ["font-semibold", "text-fall", FAIL_TD])}>{row.ground ?? "—"}</td>
-      <td className="py-1.5 font-mono text-[11px] text-muted-foreground whitespace-nowrap">{statText ?? row.stat}</td>
+      {/* v7.36 地基日长文案允许换行并限宽,成绩列不再被挤出屏幕(主人「关键内容反而看不到」) */}
+      <td className={cn("max-w-[280px] py-1.5 pr-3 font-mono text-xs leading-5 rounded text-muted-foreground", fail("ground") && ["font-semibold", "text-fall", FAIL_TD])}>{row.ground ?? "—"}</td>
+      <td className="py-1.5 text-right font-mono text-[11px] text-muted-foreground whitespace-nowrap">{statText ?? row.stat}</td>
     </tr>
   );
 }

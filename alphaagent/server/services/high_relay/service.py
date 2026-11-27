@@ -133,6 +133,7 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
             "by_status": status_counts,
         },
         "mkt_lim_tm1": mkt_lim_tm1,
+        "holdings": _live_holdings(),   # v7.36 在持仓位+盘中提示(8板弱开竞价卖/6板破-8%立马卖)
         "group4_labels": contracts.GROUP4_LABELS,
         "point_labels": contracts.POINT_LABELS,
         "point_levels": contracts.POINT_LEVELS,
@@ -431,6 +432,31 @@ def get_ledger(month: str | None = None) -> dict[str, object]:
         "months": months,
         "ledger_days": days,
     }
+
+
+def _live_holdings() -> list[dict[str, object]]:
+    """在持仓位(已买入未了结)+盘中提示:v7.36 两条提前跑由 live_scan._scan_holdings 盘中
+    写 sell_alert(weak_open_auction=8板以上偏弱开竞价卖 / intraday_break=6板以上非深开
+    盘中破昨收-8%立马卖),这里只读;boards=持仓连板高度。"""
+    from alphaagent.server.services.high_relay import live_scan
+
+    out: list[dict[str, object]] = []
+    for sig in repository.load_open_entry_signals():
+        out.append({
+            "vt_symbol": str(sig["vt_symbol"]),
+            "name": sig.get("name"),
+            "point": sig.get("point"),
+            "entry_date": sig["trade_date"].isoformat(),
+            "entry_price": sig.get("entry_price"),
+            "streak_h": sig.get("streak_h"),
+            "boards": live_scan.holding_boards(sig),
+            "sealed": sig.get("sealed"),
+            "last_price": sig.get("last_price"),
+            "change_pct": sig.get("change_pct"),
+            "sell_alert": sig.get("sell_alert"),
+            "sell_alert_at": _iso(sig.get("sell_alert_at")),
+        })
+    return out
 
 
 def _month_summaries(days: list[dict[str, object]]) -> list[dict[str, object]]:

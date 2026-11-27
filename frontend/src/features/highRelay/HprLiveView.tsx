@@ -36,10 +36,15 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
 };
 
 const EXIT_REASON_LABELS: Record<string, string> = {
-  break_day_close: "炸板当日·收盘卖",
+  break_day_close: "炸板次日·收盘卖",
   next_close_fail: "次日未涨停·收盘卖",
   break_close: "断板日收盘卖",
   max_hold_close: "15日兜底·收盘卖",
+  d2_deep_open_sell: "D+2深开·竞价卖",
+  limit_down_defer: "跌停顺延·尾盘卖",
+  limit_down_locked: "跌停锁死·15日兜底",
+  weak_open_auction: "8板弱开·竞价卖",
+  intraday_break: "盘中破-8%·立马卖",
 };
 
 /** 打板口诀卡映射(强市组A1~C3 + 弱市组K系v7.1;A=阳 B=阴 C=中性 K=弱市组紫)。 */
@@ -112,6 +117,7 @@ export function HprLiveView({
   const byPoint = payload.counts.by_point ?? {};
   const byWeakPoint = payload.counts.by_weak_point ?? {};
   const byStatus = payload.counts.by_status ?? {};
+  const holdings = payload.holdings ?? [];
   const dyn = payload.dyn_group;
 
   return (
@@ -168,6 +174,33 @@ export function HprLiveView({
               : null}
           </span>
         </div>
+
+        {holdings.length > 0 ? (
+          <div className="space-y-1.5 border-b px-4 py-2 text-xs" aria-label="持仓盘中提示">
+            {/* v7.36 两条提前跑(只看连板高度):live_scan 盘中写 sell_alert,这里只读 */}
+            {holdings.filter((h) => h.sell_alert).map((h) => (
+              <div key={h.vt_symbol} className="flex flex-wrap items-center gap-2 rounded bg-fall/10 px-2 py-1.5 font-semibold text-fall">
+                <span>立马跑</span>
+                <StockIdentityLink name={h.name ?? h.vt_symbol} vtSymbol={h.vt_symbol} />
+                <span className="font-mono">{h.boards} 板</span>
+                <span className="font-normal">
+                  {h.sell_alert === "weak_open_auction"
+                    ? "开得弱（<+3%）→ 9:25 竞价直接卖"
+                    : `不是深开、盘中跌破昨收 -8% → 市价卖（现价 ${h.change_pct != null ? formatPct(h.change_pct) : "--"}）`}
+                </span>
+              </div>
+            ))}
+            <div className="text-muted-foreground">
+              在持：
+              {holdings.map((h) => (
+                <span key={h.vt_symbol} className={cn("ml-1", h.sell_alert ? "font-medium text-foreground" : undefined)}>
+                  {h.name} {h.boards}板{h.change_pct != null ? ` ${formatPct(h.change_pct)}` : ""}
+                </span>
+              ))}
+              <span className="ml-2">（买入次日起每天只看尾盘；8板以上开得弱竞价卖，6板以上不是深开盘中破 -8% 立马卖）</span>
+            </div>
+          </div>
+        ) : null}
 
         {dyn ? (
           <div

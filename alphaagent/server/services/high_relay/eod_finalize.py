@@ -1,14 +1,15 @@
 """高位接力打板盘后定版:信号状态推进 + 次日池计算。
 
 退出推进用"从数据重算"而非增量状态,天然幂等(重复跑/补跑结果一致)。
-口径(E3 卖出纪律,与 backtest.py 逐行一致——v6.4 竞价卖/v6.5 纯收盘价/v6.7 跌停口径):
-- 买入日当天没封住(炸板,T+1 当天卖不了)→ 次日起首个非一字跌停日收盘卖
-  (break_day_close);全天一字跌停=排队卖不出,顺延
-- 封住了 → 持有到首个未涨停日收盘卖(next_close_fail/break_close),盘中不判断
-- 唯一盘中动作(v6.4): D+1 封板、D+2 开盘≤-5% → 竞价直接卖(d2_deep_open_sell,开盘价)
-- 断板日全天一字死封跌停 → 顺延首个开板日开盘卖(limit_down_defer);
-  15 日满仍锁死按断板日跌停价计(limit_down_locked);其余收盘跌停按跌停价卖(v6.7)
-- 一路涨停到第 15 个交易日 → 当日收盘卖(max_hold_close,研究兜底口径)
+口径(E3 卖出纪律 = exit_rules.e3_exit,与 backtest.py 共用同一实现):
+- 买入日次起居每天只看尾盘:封住涨停→继续拿;尾盘封死跌停(收盘=跌停价)=卖不出去,
+  顺延次日尾盘(limit_down_defer),顺延日同样按这三条走(涨停继续拿/跌停继续顺延/其余卖);
+  其余情形尾盘按收盘价卖(首日:炸板次日卖 break_day_close/次日未涨停卖 next_close_fail;
+  之后:断板日卖 break_close)
+- 两个提前跑的口子(只看连板高度):8 板以上偏弱开(开盘<+3%)→竞价直接卖
+  (weak_open_auction,开盘价);6 板以上非深开(开盘>-5%)盘中跌破昨收 -8% →立马卖
+  (intraday_break,昨收×0.92,按日线最低价复算)
+- 一路涨停到第 15 个交易日 → 当日收盘卖(max_hold_close);末日仍跌停 → limit_down_locked
 - 数据还没到退出日(含顺延路径未走完)→ holding(在持),streak_h = 买入日起连续涨停天数
 
 残留状态定版(扫描漏检/服务中断兜底,全部由日线+首触时间重推):
@@ -33,6 +34,7 @@ from alphaagent.server.db.session import get_engine, session_scope
 from alphaagent.server.services.high_relay import (
     contracts, live_scan, pool as pool_mod, repository,
 )
+from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -129,6 +131,10 @@ def _load_bars(vts: list[str], start: date, end: date) -> pd.DataFrame:
     bars["limit_price"] = np.round(bars["prev_close"] * 1.10 + 1e-9, 2)
     elig = bars["prev_close"].notna() & (bars["prev_close"] > 0)
     bars["is_lim"] = elig & ((bars["close_price"] - bars["limit_price"]).abs() <= 1e-6)
+    # 跌停价/尾盘封死跌停/竞价封死跌停(v7.35 卖出纪律;与 pool.derive_daily 同口径)
+    bars["down_limit_price"] = np.round(bars["prev_close"] * 0.90 + 1e-9, 2)
+    bars["is_dnlim"] = elig & ((bars["close_price"] - bars["down_limit_price"]).abs() <= 1e-6)
+    bars["open_dnlim"] = elig & ((bars["open_price"] - bars["down_limit_price"]).abs() <= 1e-6)
     return bars
 
 
@@ -298,107 +304,34 @@ def _finalize_exits(data_date: date) -> dict[str, int]:
         # 封板判定=收盘涨停(与 pool.derive_daily 的 is_lim 等价)
         sealed = (abs(float(first.close_price) - limit_price) <= 1e-6
                   and bool(first.is_lim))
-        if not sealed:
-            # 炸板(T+1 当天卖不了): 次日起首个非一字跌停日收盘卖;
-            # 全天一字跌停=排队卖不出顺延(v6.7 仅此顺延)——回测 sealed=False 分支同口径
-            prev_c = float(first.close_price)
-            exit_day = None
-            exit_price = None
-            for k in range(1, min(len(rows), max_hold + 1)):
-                r = rows[k]
-                ko, kc = float(r.open_price), float(r.close_price)
-                locked = (ko == kc == float(r.high_price) == float(r.low_price)
-                          and prev_c > 0 and (kc / prev_c - 1) <= -0.095)
-                prev_c = kc
-                if locked:
-                    continue
-                exit_day, exit_price = r.trade_date, kc
+        # E3 卖出纪律 = exit_rules.e3_exit(与回测共用同一实现,不再各写一份):
+        # 买入日次日起每天只看尾盘——涨停继续拿/封死跌停卖不出顺延次日尾盘/其余收盘卖;
+        # 8 板以上偏弱开竞价卖、6 板以上非深开盘中破昨收 -8% 立马卖(按日线最低价复算)
+        n_board = 3 if str(sig.get("group4") or "").startswith("三接四") else 2
+        days = [ExitDay(open=float(r.open_price), low=float(r.low_price),
+                        close=float(r.close_price), prev_close=float(r.prev_close),
+                        limit_up=bool(r.is_lim), limit_down=bool(r.is_dnlim),
+                        open_at_limit_down=bool(r.open_dnlim))
+                for r in rows[1:max_hold + 1]]
+        e3 = e3_exit(sealed, n_board, days, max_hold=max_hold)
+        # streak_h = 买入日起连续涨停天数(炸板票回封后照数;连板高度=接力板数 N + streak_h,
+        # 与 exit_rules 的 boards 同口径,盘中扫描 holding_boards 据此判两条提前跑)
+        streak_h = 1 if sealed else 0
+        for r in rows[1:]:
+            if not bool(r.is_lim):
                 break
-            if exit_day is None and len(rows) - 1 >= max_hold:
-                # 防御:15 日连续一字跌停(现实未发生)按末日收盘
-                exit_day = rows[max_hold].trade_date
-                exit_price = float(rows[max_hold].close_price)
-            if exit_day is None:
-                repository.upsert_signal(entry_date, vt, status="holding",
-                                         sealed=False, streak_h=0, **sig_base)
-                holding += 1
-                continue
-            repository.upsert_signal(
-                entry_date, vt, status="closed", sealed=False, streak_h=0,
-                exit_date=exit_day, exit_price=exit_price,
-                exit_reason="break_day_close",
-                ret_pct=round((exit_price / entry_price - 1) * 100, 3), **sig_base)
-            closed += 1
+            streak_h += 1
+        if e3.unfinished:
+            # 数据未到退出日(含跌停顺延/反包继续拿路径未走完):明天再推进
+            repository.upsert_signal(entry_date, vt, status="holding",
+                                     sealed=sealed, streak_h=streak_h, **sig_base)
+            holding += 1
             continue
-        # 封住了 → E0: 次日起首个未涨停日(15 日兜底)
-        hold_days: int | None = None
-        capped = False
-        for k in range(1, min(len(rows), max_hold + 1)):
-            if not bool(rows[k].is_lim):
-                hold_days = k
-                break
-        if hold_days is None:
-            if len(rows) - 1 >= max_hold:
-                hold_days = max_hold
-                capped = True
-            else:
-                streak_h = 1 + sum(1 for r in rows[1:] if bool(r.is_lim))
-                repository.upsert_signal(entry_date, vt, status="holding",
-                                         sealed=True, streak_h=streak_h, **sig_base)
-                holding += 1
-                continue
-        exit_day = None
-        exit_price = None
-        reason: str | None = None
-        # v6.4 唯一盘中动作: D+1 封住(hold_days>=2)且 D+2 开盘≤-5% → 竞价卖(开盘价)
-        if hold_days >= 2:
-            d1c = float(rows[1].close_price)
-            d2o = float(rows[2].open_price)
-            if d1c > 0 and (d2o / d1c - 1) <= -0.05:
-                exit_day = rows[2].trade_date
-                exit_price = d2o
-                reason = "d2_deep_open_sell"
-        if exit_day is None:
-            k0 = hold_days
-            r0 = rows[k0]
-            exit_day = r0.trade_date
-            exit_price = float(r0.close_price)
-            reason = ("next_close_fail" if k0 == 1 else
-                      ("max_hold_close" if capped else "break_close"))
-            # v6.7: 断板日全天一字死封跌停 → 排队卖不出,顺延首个开板日开盘卖
-            prev0 = float(rows[k0 - 1].close_price)
-            k0o, k0h, k0l = (float(r0.open_price), float(r0.high_price),
-                             float(r0.low_price))
-            if (exit_price <= prev0 * 0.905 + 0.011 and k0o == k0h == k0l
-                    and abs(k0o - exit_price) <= 0.011):
-                pc = exit_price
-                deferred = False
-                for j in range(k0 + 1, min(len(rows), max_hold + 1)):
-                    rj = rows[j]
-                    jo, jh, jl, jc = (float(rj.open_price), float(rj.high_price),
-                                      float(rj.low_price), float(rj.close_price))
-                    if jo == jh == jl == jc and (jc / pc - 1) <= -0.095:
-                        pc = jc
-                        continue
-                    exit_day, exit_price = rj.trade_date, jo
-                    reason = "limit_down_defer"
-                    deferred = True
-                    break
-                if not deferred:
-                    if len(rows) - 1 >= max_hold:
-                        reason = "limit_down_locked"  # 15 日满仍锁死:按断板日跌停价计
-                    else:
-                        # 顺延路径数据未走完(还在锁死):明天再推进
-                        streak_h = 1 + sum(1 for r in rows[1:] if bool(r.is_lim))
-                        repository.upsert_signal(entry_date, vt, status="holding",
-                                                 sealed=True, streak_h=streak_h, **sig_base)
-                        holding += 1
-                        continue
-        streak_h = 1 + int(sum(1 for r in rows[1:]
-                               if r.trade_date < exit_day and bool(r.is_lim)))
+        exit_day = rows[int(e3.offset)].trade_date
+        exit_price = float(e3.price)
         repository.upsert_signal(
-            entry_date, vt, status="closed", sealed=True, streak_h=streak_h,
-            exit_date=exit_day, exit_price=exit_price, exit_reason=reason,
+            entry_date, vt, status="closed", sealed=sealed, streak_h=streak_h,
+            exit_date=exit_day, exit_price=exit_price, exit_reason=e3.reason,
             ret_pct=round((exit_price / entry_price - 1) * 100, 3), **sig_base)
         closed += 1
     return {"closed": closed, "holding": holding, "processed": len(open_signals)}

@@ -88,6 +88,8 @@ export interface HprLiveEntry {
   exit_price: number | null;
   exit_reason:
     | "break_day_close" | "next_close_fail" | "break_close" | "max_hold_close"
+    | "d2_deep_open_sell" | "limit_down_defer" | "limit_down_locked"
+    | "weak_open_auction" | "intraday_break"
     | null;
   ret_pct: number | null;
 }
@@ -118,7 +120,25 @@ export interface HprLivePayload {
   point_labels: Record<string, string>;
   point_levels: Record<string, "A" | "B">;
   last_scan: { finished_at: string | null; status: string; message: string | null } | null;
+  /** v7.36 在持仓位+盘中提示(sell_alert: weak_open_auction=8板以上偏弱开竞价卖 /
+   *  intraday_break=6板以上非深开盘中破昨收-8%立马卖;boards=持仓连板高度) */
+  holdings?: HprHolding[];
   entries: HprLiveEntry[];
+}
+
+export interface HprHolding {
+  vt_symbol: string;
+  name: string | null;
+  point: string | null;
+  entry_date: string;
+  entry_price: number | null;
+  streak_h: number | null;
+  boards: number;
+  sealed: boolean | null;
+  last_price: number | null;
+  change_pct: number | null;
+  sell_alert: "weak_open_auction" | "intraday_break" | null;
+  sell_alert_at: string | null;
 }
 
 export interface HprStats {
@@ -252,6 +272,8 @@ export interface HprLedgerTrade {
   exit_price: number | null;
   exit_reason:
     | "break_day_close" | "next_close_fail" | "break_close" | "max_hold_close"
+    | "d2_deep_open_sell" | "limit_down_defer" | "limit_down_locked"
+    | "weak_open_auction" | "intraday_break"
     | null;
   /** E3 收益(产品卖出纪律,与规则说明一致) */
   ret_pct: number | null;

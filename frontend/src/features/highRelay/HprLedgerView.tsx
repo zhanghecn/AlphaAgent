@@ -10,6 +10,11 @@ const EXIT_REASON_LABELS: Record<string, string> = {
   next_close_fail: "次日未涨停卖",
   break_close: "断板日卖",
   max_hold_close: "15日兜底卖",
+  d2_deep_open_sell: "D+2深开竞价卖",
+  limit_down_defer: "跌停顺延·尾盘卖",
+  limit_down_locked: "跌停锁死·15日兜底",
+  weak_open_auction: "8板弱开·竞价卖",
+  intraday_break: "盘中破-8%·立马卖",
 };
 
 // v7.3 交割单切动态组口径:含 K 系出手点(当月弱市组启用的成交笔,紫色系)
@@ -76,7 +81,7 @@ export function HprLedgerView({
     <section aria-label="高位接力历史交割单" className="rounded-lg border">
       <div className="border-b px-4 py-2 text-xs text-muted-foreground">
         回测模拟口径(非实盘):<span className="text-foreground">动态口诀组纪律——每月自动切换启用组(近一年哪组赚得多用哪组),当月未启用组的命中不成交</span>(2020-01~07 双开期两组都出手/2020-08~2023-08 弱市组 K 系/2023-09 起强市组八条)
-        ;成交笔触板买涨停价,炸板次日走(T+1)/封住→断板日卖(15日兜底);收益=E3卖出纪律口径(与规则说明一致);不限仓位。同票持仓未退时的新信号标「持仓中」——真实买不进(T+1+一票一份),显示但不进收益汇总。实时前推成交随产品上线逐日沉淀。
+        ;成交笔触板买涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径(与规则说明一致);不限仓位。同票持仓未退时的新信号标「持仓中」——真实买不进(T+1+一票一份),显示但不进收益汇总。实时前推成交随产品上线逐日沉淀。
       </div>
 
       <PointSummaryBar summaries={pointSummaries} />
