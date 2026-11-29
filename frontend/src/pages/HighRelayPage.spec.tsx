@@ -1109,6 +1109,13 @@ describe("HprKoujueTradesPanel 口诀历史票", () => {
     ).toBe("off");
   });
 
+  it("S1 原口诀让位不归入月组未启用", () => {
+    expect(koujueTradeMode({ ...KOUJUE_TRADES[1], p: "S1", tk: false, tp: "B1" }, []))
+      .toBe("shared");
+    expect(koujueTradeMode({ ...KOUJUE_TRADES[1], p: "S1", tk: false, tp: null }, []))
+      .toBe("off");
+  });
+
   it("筛选与统计:三态筛选,持仓重叠按成交口径计入均值", () => {
     expect(
       filterKoujueTrades(KOUJUE_TRADES, {

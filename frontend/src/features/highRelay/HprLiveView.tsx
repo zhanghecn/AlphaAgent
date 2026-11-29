@@ -32,6 +32,10 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
   closed: { label: "已了结", className: "text-muted-foreground" },
   skipped_auction: { label: "竞价回避", className: "text-muted-foreground line-through" },
   skipped_gap: { label: "顶格·买不进", className: "text-muted-foreground line-through" },
+  skipped_priority: { label: "旧版原口诀优先", className: "text-violet-500/80 line-through" },
+  skipped_holding: { label: "同票持仓跳过", className: "text-amber-600 line-through" },
+  skipped_later: { label: "较晚触板", className: "text-muted-foreground line-through" },
+  skipped_timing: { label: "触板顺序不明", className: "text-muted-foreground line-through" },
   no_trigger: { label: "未触发", className: "text-muted-foreground/60" },
 };
 
@@ -65,6 +69,7 @@ const POINT_BADGES: Record<string, { label: string; full: string; className: str
   K9: { label: "K9", full: "K9 一平二低温开(弱市组)", className: "bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/40" },
   K3: { label: "K3", full: "K3 双低温开贴顶(弱市组)", className: "bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/40" },
   K10: { label: "K10", full: "K10 低价一字锁仓(弱市组)", className: "bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/40" },
+  S1: { label: "S1", full: "S1 奇兵·双三换手(两只三板选一板换手更高者,今开0~4触板买)", className: "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/40" },
 };
 
 const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3"] as const;
@@ -116,6 +121,7 @@ export function HprLiveView({
   const playbook = rulesQuery.data?.intraday_playbook ?? [];
   const byPoint = payload.counts.by_point ?? {};
   const byWeakPoint = payload.counts.by_weak_point ?? {};
+  const specialCount = payload.counts.by_special_point?.S1 ?? 0;
   const byStatus = payload.counts.by_status ?? {};
   const holdings = payload.holdings ?? [];
   const dyn = payload.dyn_group;
@@ -148,6 +154,7 @@ export function HprLiveView({
             </span>
           ) : null}
           <span className="font-semibold text-rise">出手 {payload.counts.active ?? payload.counts.actionable ?? 0}</span>
+          {specialCount > 0 ? <span className="text-emerald-500">S1 {specialCount}</span> : null}
           <span className="text-rise">已买入 {byStatus.entered ?? 0}</span>
           <span className="text-rise">持有 {byStatus.holding ?? 0}</span>
           <span>已了结 {byStatus.closed ?? 0}</span>
@@ -382,10 +389,13 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
   if (rows.length === 0) {
     const badge = POINT_BADGES[entry.point] ?? null;
     if (!badge) return <span className="text-muted-foreground/60">—</span>;
+    const pairTitle = entry.pair_candidate
+      ? ` · 己方一换${fmtNum(entry.pair_b1_turn)} / 对手${fmtNum(entry.pair_other_b1_turn)}`
+      : "";
     return (
       <span
         className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", badge.className)}
-        title={badge.full}
+        title={`${badge.full}${pairTitle}`}
       >
         {badge.label}
       </span>

@@ -27,15 +27,20 @@ import pandas as pd
 from sqlalchemy import text
 
 from alphaagent.server.db.session import get_engine
-from alphaagent.server.services.high_relay import contracts, pool as pool_mod, repository
+from alphaagent.server.services.high_relay import (
+    contracts, execution, pair_rule, pool as pool_mod, repository,
+)
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 _ADVISORY_LOCK_KEY = 726103
 MIN_SPOT_FRESH_SYMBOLS = 3000    # 现货新鲜度门槛(全市场应有量级)
 
-_TERMINAL_STATUSES = {"skipped_auction", "skipped_gap", "late_touch",
-                      "no_trigger", "closed"}   # late_touch 仅兼容历史数据
+_TERMINAL_STATUSES = {
+    "skipped_auction", "skipped_gap", "late_touch", "no_trigger", "closed",
+    "skipped_priority",  # 仅兼容历史数据,现行规则不再有原口诀优先
+    execution.SKIPPED_HOLDING, execution.SKIPPED_LATER, execution.SKIPPED_TIMING,
+}
 
 
 class LiveScanAlreadyRunningError(RuntimeError):
@@ -153,6 +158,43 @@ def _point_after_auction(
     return real_point, level
 
 
+def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
+                         group: str) -> dict[str, dict[str, object]]:
+    """整池统一过09:25门;原口诀与S1都只产生候选,不互相预设优先级。
+
+    原候选后来不触板就不会影响S1;同票原口诀与S1都合格时,仅口诀归属归原口诀。
+    不同股票谁先真实触板,由 execution.choose_first_touch 在触板时决定。
+    """
+    access: dict[str, dict[str, object]] = {}
+    for entry in pool:
+        vt = str(entry["vt_symbol"])
+        strong_ok, scan_entry = _strong_access(entry, group)
+        weak_hit = str(entry.get("weak_point") or "—") != "—"
+        weak_ok = weak_hit and (group in ("weak", "both")
+                                or str(entry.get("weak_point")) in contracts.COMMON_POINT_KEYS)
+        original_candidate = ((strong_ok or weak_ok)
+                              and str(entry.get("point")) != pair_rule.PAIR_POINT)
+        item = items.get(vt) or {}
+        prev_close = entry.get("prev_close")
+        open_price = _num(item.get("open_price"))
+        auction_pct = (round((open_price / float(prev_close) - 1) * 100, 2)
+                       if open_price and prev_close else None)
+        original_ok = False
+        if original_candidate and auction_pct is not None:
+            original_ok = _first_jump_status(
+                scan_entry, auction_pct, strong_ok=strong_ok, weak_ok=weak_ok) is None
+        special_candidate = bool(entry.get("pair_candidate")) and not entry.get("avoid_static")
+        special_ok = (special_candidate and auction_pct is not None
+                      and pair_rule.pair_open_ok(auction_pct))
+        access[vt] = {
+            "original_ok": original_ok, "original_candidate": original_candidate,
+            "special_ok": special_ok, "special_candidate": special_candidate,
+            "scan_entry": scan_entry, "strong_ok": strong_ok, "weak_ok": weak_ok,
+            "auction_pct": auction_pct,
+        }
+    return access
+
+
 def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dict[str, object]:
     from alphaagent.data_sources.akshare_adapter import (AkShareAdapter,
     count_fresh_spot_items)
@@ -174,26 +216,35 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
     # both=双开;无物化兜底 both)。判定读 service 进程缓存(1h),不每跳打库。
     from alphaagent.server.services.high_relay import service as hpr_service
     grp = str(hpr_service.current_dyn_group().get("group") or "both")
+    access = _prepare_pool_access(pool, items, grp)
     touched = entered = auction_skipped = 0
     writes: list[tuple[str, dict[str, object]]] = []
+    touches: list[tuple[str, dict[str, object], object, float]] = []
+    # 同日只买首触一只;跨日仅同票持仓阻止重复买,其他股票不互斥。
+    open_by_code = {str(sig["vt_symbol"]): sig
+                    for sig in repository.load_open_entry_signals()}
+    day_has_entry = any(sig.get("entry_price") is not None for sig in signals.values())
 
     for entry in pool:
-        strong_ok, scan_entry = _strong_access(entry, grp)
-        weak_hit = str(entry.get("weak_point") or "—") != "—"
-        # v7.17 K5常驻:常驻口诀不论当月组都触发(组停它不停)
-        weak_ok = weak_hit and (grp in ("weak", "both")
-                                or str(entry.get("weak_point")) in contracts.COMMON_POINT_KEYS)
-        if not (strong_ok or weak_ok):
-            continue  # 雷达票(未命中/静态回避/未启用组候选)只展示不触发,不写信号
         vt = str(entry["vt_symbol"])
-        sig = signals.get(vt)
-        status = str(sig.get("status")) if sig else "watching"
-        if status in _TERMINAL_STATUSES:
-            continue
-        # 点位口径:双命中归 K 系(与回测 dyn_trades 归属一致);弱市组级别=A
-        if weak_ok:
-            point = str(entry["weak_point"])
-            level = "A"
+        acc = access[vt]
+        original_ok = bool(acc["original_ok"])
+        original_candidate = bool(acc["original_candidate"])
+        pair_candidate = bool(acc["special_candidate"])
+        if not original_candidate and not pair_candidate:
+            continue  # 雷达票、静态回避和未启用组候选不写交易信号
+        special = pair_candidate and not original_ok
+        if special:
+            strong_ok, weak_ok = True, False
+            scan_entry = {**entry, "auction_gate": "today_0_4"}
+        else:
+            strong_ok = bool(acc["strong_ok"])
+            weak_ok = bool(acc["weak_ok"])
+            scan_entry = acc["scan_entry"]
+        if special:
+            point, level = pair_rule.PAIR_POINT, "A"
+        elif weak_ok:
+            point, level = str(entry["weak_point"]), "A"
         else:
             point = str(entry.get("point") or "—")
             level = str(entry.get("level") or "—")
@@ -207,43 +258,80 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
         item = items.get(vt)
         if item is None:
             continue
+        sig = signals.get(vt)
+        status = str(sig.get("status")) if sig else "watching"
+        if status in _TERMINAL_STATUSES:
+            continue
         last_price = _num(item.get("last_price"))
         open_price = _num(item.get("open_price"))
         volume = _num(item.get("volume")) or 0.0
         if volume <= 0 or last_price is None or last_price <= 0:
-            continue  # 停牌/未交易
+            continue
         prev_close = float(entry["prev_close"])
-        limit_price = float(entry["limit_price"])   # 触发价=涨停价
+        limit_price = float(entry["limit_price"])
         patch["last_price"] = last_price
         patch["change_pct"] = round((last_price / prev_close - 1) * 100, 3)
 
-        # 首跳:竞价涨幅定型 → 顶格/回避/今天开窗判定(启用组候选窗并集)
         if status == "watching" and (sig is None or sig.get("auction_pct") is None):
             if open_price and open_price > 0:
                 auction_pct = round((open_price / prev_close - 1) * 100, 2)
                 patch["auction_pct"] = auction_pct
-                term = _first_jump_status(scan_entry, auction_pct,
-                                          strong_ok=strong_ok, weak_ok=weak_ok)
-                if term is not None:
-                    patch["status"] = term
-                    auction_skipped += 1
-                    writes.append((vt, patch))
-                    continue
-                point, level = _point_after_auction(
-                    entry, auction_pct, weak_ok=weak_ok, point=point,
-                )
-                patch["point"] = point
-                patch["level"] = level
-        if status == "watching":
-            # 触板即买:现价首次 ≥ 涨停价 → 按涨停价打(链式研究口径,无时间窗)
-            if last_price >= limit_price - 1e-6:
-                patch["status"] = "entered"
-                patch["touched_at"] = now
-                patch["entry_price"] = limit_price
-                patch["entry_time"] = now
-                touched += 1
+                if special:
+                    if not pair_rule.pair_open_ok(auction_pct):
+                        patch["status"] = "skipped_auction"
+                        auction_skipped += 1
+                        writes.append((vt, patch))
+                        continue
+                    patch["point"] = pair_rule.PAIR_POINT
+                    patch["level"] = "A"
+                else:
+                    term = _first_jump_status(scan_entry, auction_pct,
+                                              strong_ok=strong_ok, weak_ok=weak_ok)
+                    if term is not None:
+                        patch["status"] = term
+                        auction_skipped += 1
+                        writes.append((vt, patch))
+                        continue
+                    point, level = _point_after_auction(
+                        entry, auction_pct, weak_ok=weak_ok, point=point,
+                    )
+                    patch["point"] = point
+                    patch["level"] = level
+        if status == "watching" and last_price >= limit_price - 1e-6:
+            # 先记录真实发现触板的时刻,不在池遍历中直接成交。
+            touch_time = (sig or {}).get("touched_at") or now
+            patch["touched_at"] = touch_time
+            touches.append((vt, patch, touch_time, limit_price))
+            touched += 1
+        else:
+            writes.append((vt, patch))
+
+    if touches:
+        free_touches = []
+        for vt, patch, touch_time, limit_price in touches:
+            prior = open_by_code.get(vt)
+            if prior is not None and prior["trade_date"] < today:
+                patch["status"] = execution.SKIPPED_HOLDING
+                writes.append((vt, patch))
+            else:
+                free_touches.append((vt, patch, touch_time, limit_price))
+        touches = free_touches
+    if touches and day_has_entry:
+        for vt, patch, _, _ in touches:
+            patch["status"] = execution.SKIPPED_LATER
+            writes.append((vt, patch))
+    elif touches:
+        winner, _ = execution.choose_first_touch(
+            [(vt, touch_time) for vt, _, touch_time, _ in touches])
+        for vt, patch, _, limit_price in touches:
+            if winner is None:
+                patch["status"] = execution.SKIPPED_TIMING
+            elif vt == winner:
+                patch.update(status="entered", entry_price=limit_price, entry_time=now)
                 entered += 1
-        writes.append((vt, patch))
+            else:
+                patch["status"] = execution.SKIPPED_LATER
+            writes.append((vt, patch))
 
     for vt, patch in writes:
         repository.upsert_signal(today, vt, **patch)

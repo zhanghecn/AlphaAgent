@@ -28,6 +28,25 @@ def load_touch_map() -> dict[tuple[str, date], str]:
     return {(str(v), d): str(t) for v, d, t in rows}
 
 
+def load_exact_touch_map() -> dict[tuple[str, date], str]:
+    """涨停池归档的秒级首封时间;zt/zbgc同键取最早,只作历史顺序复核。"""
+    schema.ensure_schema_once(get_engine())
+    with session_scope() as session:
+        rows = session.execute(select(
+            schema.limit_up_pool_snapshots.c.vt_symbol,
+            schema.limit_up_pool_snapshots.c.trade_date,
+            schema.limit_up_pool_snapshots.c.first_limit_time,
+        ).where(schema.limit_up_pool_snapshots.c.pool_type.in_(["zt", "zbgc"]))
+         .where(schema.limit_up_pool_snapshots.c.first_limit_time.is_not(None))).all()
+    out: dict[tuple[str, date], str] = {}
+    for vt, day, touch in rows:
+        key = (str(vt), day)
+        text = str(touch)
+        if key not in out or text < out[key]:
+            out[key] = text
+    return out
+
+
 def upsert_touch_times(rows: list[Mapping[str, object]]) -> int:
     """幂等批量写入 {(vt_symbol, trade_date, touch, source)}; 同键 zt_pool 覆盖 pytdx(更新鲜)。"""
     if not rows:
@@ -101,6 +120,11 @@ def save_pool(exec_date: date, entries: list[Mapping[str, object]], rules_versio
                     weak_label=e.get("weak_label"),
                     weak_gate=e.get("weak_gate"),
                     weak_hint=e.get("weak_hint"),
+                    pair_candidate=bool(e.get("pair_candidate")),
+                    pair_gate=e.get("pair_gate"),
+                    pair_other_vt_symbol=e.get("pair_other_vt_symbol"),
+                    pair_other_b1_turn=e.get("pair_other_b1_turn"),
+                    pair_b1_turn=e.get("pair_b1_turn"),
                     mkt_lim_tm1=e.get("mkt_lim_tm1"),
                     rules_version=rules_version,
                     updated_at=now,

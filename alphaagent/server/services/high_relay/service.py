@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from alphaagent.server.services.high_relay import (
     backtest as backtest_mod,
     contracts,
+    pair_rule,
     pool as pool_mod,
     quiz as quiz_mod,
     repository,
@@ -71,6 +72,9 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
     grp = str(dyn["group"])
     active_count = 0
     for e in entries:
+        if str(e.get("point")) == pair_rule.PAIR_POINT:
+            e["active"] = False
+            continue
         strong_hit = bool(e.get("actionable"))
         weak_hit = str(e.get("weak_point") or "—") != "—"
         strong_common = strong_hit and _common_strong_hit(e)
@@ -78,16 +82,26 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
         e["strong_active"] = strong_hit and (grp in ("strong", "both") or strong_common)
         e["weak_active"] = weak_hit and (grp in ("weak", "both") or always_on)
         e["active"] = bool(e["strong_active"] or e["weak_active"])
-        if e["active"]:
-            active_count += 1
-            # 展示口径:出手票的点位徽章优先弱市组(双命中归 K 系,与 dyn_trades 一致)
-            if e["weak_active"]:
-                e["point"] = e.get("weak_point")
-                e["level"] = "A"
-        elif strong_hit and not e["strong_active"]:
+        if e["active"] and e["weak_active"]:
+            e["point"] = e.get("weak_point")
+            e["level"] = "A"
+        elif not e["active"] and strong_hit and not e["strong_active"]:
             e["paused_label"] = "强市组未启用"
-        elif weak_hit:
+        elif not e["active"] and weak_hit:
             e["paused_label"] = "弱市组未启用"
+    # v7.39 所有口诀只负责候选;不同股票谁先触板由统一执行器决定。
+    # 同票原口诀与S1都合格时只为归属保留原编号,不再全池压制S1。
+    for e in entries:
+        if e.get("pair_candidate") and not e.get("active") and not e.get("avoid_static"):
+            auction = e.get("auction_pct")
+            if auction is None or pair_rule.pair_open_ok(float(auction)):
+                e["active"] = True
+                e["point"] = pair_rule.PAIR_POINT
+                e["level"] = "A"
+                e["paused_label"] = None
+            else:
+                e["paused_label"] = "今开不在0~4"
+        active_count += int(bool(e.get("active")))
 
     status_counts: dict[str, int] = {}
     group_counts: dict[str, int] = {}
@@ -130,6 +144,7 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
             "by_group": group_counts,
             "by_point": point_counts,
             "by_weak_point": weak_point_counts,
+            "by_special_point": {pair_rule.PAIR_POINT: sum(1 for e in pool if e.get("pair_candidate"))},
             "by_status": status_counts,
         },
         "mkt_lim_tm1": mkt_lim_tm1,
@@ -233,6 +248,11 @@ def _live_row(entry: dict[str, object] | None,
             "b1_turn": entry.get("b1_turn"),
             "b2_turn": entry.get("b2_turn"),
             "turn_grad": entry.get("turn_grad"),
+            "pair_candidate": bool(entry.get("pair_candidate")),
+            "pair_gate": entry.get("pair_gate"),
+            "pair_other_vt_symbol": entry.get("pair_other_vt_symbol"),
+            "pair_other_b1_turn": entry.get("pair_other_b1_turn"),
+            "pair_b1_turn": entry.get("pair_b1_turn"),
         })
     if sig:
         row.update({
@@ -285,7 +305,8 @@ def _parse_gate(gate: object) -> list[list[float]]:
 def _live_sort_key(row: dict[str, object]) -> tuple:
     order = {"holding": 0, "entered": 0, "sealed_watch": 1, "watching": 2,
              "pending_exit": 3, "closed": 4, "late_touch": 5, "no_trigger": 5,
-             "skipped_auction": 6, "skipped_gap": 7}
+             "skipped_auction": 6, "skipped_gap": 7, "skipped_priority": 8,
+             "skipped_holding": 8, "skipped_later": 8, "skipped_timing": 8}
     point_order = {pk: i for i, pk in enumerate(contracts.POINT_KEYS)}
     return (0 if row.get("actionable") else 1,
             order.get(str(row.get("status")), 8),
@@ -688,6 +709,8 @@ def get_current_koujue() -> dict[str, object]:
     # v7.17 通用组(第三组):跨时代口诀单列,不论当月组都出手;成绩计入所属时代组参与切换
     common_rows = rows_with_dyn([r for r in contracts.WEAK_CHEAT_ROWS + contracts.CHEAT_ROWS
                                  if contracts.is_common_scheme(r.get("no"), r.get("sub"))])
+    # 奇兵不参加月组投票,近窗强弱组表没有它的流水;仍归入通用组当前可出手清单。
+    common_rows += [{**r, "dyn_stat": "奇兵常开"} for r in contracts.SPECIAL_CHEAT_ROWS]
     weak_rows = rows_with_dyn([r for r in contracts.WEAK_CHEAT_ROWS
                                if str(r["no"]) not in contracts.COMMON_POINT_KEYS])
     strong_rows = rows_with_dyn([r for r in contracts.CHEAT_ROWS
@@ -759,7 +782,7 @@ def get_current_koujue() -> dict[str, object]:
         "switch_history": history,
         "health": health,
         "caliber": "近9月两组剔掉最猛3笔后的每笔平均收益高者整组启用;月末滚动,样本不足双开;"
-                   "通用组(K5+B1·转温)跨时代常开,不论当月组都可出手",
+                   "通用组(K5+B1·转温+奇兵)跨时代常开,不论当月组都可出手;奇兵不参加月组投票",
     }
 
 
@@ -832,6 +855,7 @@ def get_rules() -> dict[str, object]:
                             if str(r.get("no")) not in contracts.COMMON_POINT_KEYS],
         "common_cheat_rows": [with_stat(r) for r in contracts.WEAK_CHEAT_ROWS + contracts.CHEAT_ROWS
                               if contracts.is_common_scheme(r.get("no"), r.get("sub"))],
+        "special_cheat_rows": [with_stat(r) for r in contracts.SPECIAL_CHEAT_ROWS],
         "weak_point_boards": contracts.WEAK_POINT_BOARDS,
         "dyn_group_window": contracts.DYN_GROUP_WINDOW,
         "dyn_always_on": contracts.common_scheme_labels(),   # v7.17 通用组(速查表分区+徽章)

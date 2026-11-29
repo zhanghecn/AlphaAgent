@@ -25,9 +25,9 @@ const DYN_STATE_LABELS: Record<string, string> = {
   both: "双开月",
 };
 
-export type KoujueTradeScope = "all" | "taken" | "shared" | "off";
+export type KoujueTradeScope = "all" | "taken" | "shared" | "off" | "skipped";
 
-export type KoujueTradeMode = "taken" | "shared" | "off";
+export type KoujueTradeMode = "taken" | "shared" | "off" | "skipped";
 
 /** 逐笔三态(口诀存在共用区,区分「让位」与「未启用」):
  * taken=本口诀执行;shared=本口诀当月有出手资格,但同票还命中其它启用口诀、
@@ -39,10 +39,11 @@ export function koujueTradeMode(
   alwaysOn: string[] = [],
 ): KoujueTradeMode {
   if (t.tk) return "taken";
+  if (t.skip) return "skipped";
   const common =
     alwaysOn.includes(t.p) || (t.s ? alwaysOn.includes(`${t.p}·${t.s}`) : false);
   const eligible =
-    common || (t.g === "weak" ? t.st !== "strong" : t.st !== "weak");
+    t.p === "S1" || common || (t.g === "weak" ? t.st !== "strong" : t.st !== "weak");
   return eligible && t.tp && t.tp !== t.p ? "shared" : "off";
 }
 
@@ -128,7 +129,7 @@ export function HprKoujueTradesPanel({
     [trades],
   );
   const modeCounts = useMemo(() => {
-    const out = { taken: 0, shared: 0, off: 0 };
+    const out = { taken: 0, shared: 0, off: 0, skipped: 0 };
     for (const t of trades) out[koujueTradeMode(t, alwaysOn)] += 1;
     return out;
   }, [trades, alwaysOn]);
@@ -216,6 +217,7 @@ export function HprKoujueTradesPanel({
                   ["all", `全部 ${trades.length}`],
                   ["taken", `成交 ${modeCounts.taken}`],
                   ["shared", `共用 ${modeCounts.shared}`],
+                  ["skipped", `跳过 ${modeCounts.skipped}`],
                   ["off", `未启用 ${modeCounts.off}`],
                 ] as const
               ).map(([key, text]) => (
@@ -270,7 +272,7 @@ export function HprKoujueTradesPanel({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
             <span>
               全量 {trades.length} 笔 · 成交 {modeCounts.taken} · 共用{" "}
-              {modeCounts.shared} · 未启用 {modeCounts.off} · 当前筛选 {visible.length}
+              {modeCounts.shared} · 跳过 {modeCounts.skipped} · 未启用 {modeCounts.off} · 当前筛选 {visible.length}
             </span>
             {sharedSummary.n > 0 ? (
               <span className="text-amber-600">
@@ -281,7 +283,7 @@ export function HprKoujueTradesPanel({
             ) : null}
             <span>
               「成交」=本口诀执行;「共用」=同票命中多条口诀按纪律走了别条(收益归执行口诀,
-              非本口诀独立可买);「未启用」=当月动态组未启用本口诀所在组
+              非本口诀独立可买);「跳过」=持仓占用、较晚触板或顺序不明;「未启用」=当月动态组未启用本口诀所在组
             </span>
             {data.built_at ? (
               <span className="ml-auto font-mono">物化 {data.built_at.slice(0, 10)}</span>
@@ -354,7 +356,7 @@ function KoujueTradeRow({
       <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">
         <div>{t.s || "—"}</div>
         <div className="text-[10px] text-muted-foreground/70">
-          {t.g === "weak" ? "弱市组" : "强市组"}
+          {t.p === "S1" ? "通用组·奇兵" : t.g === "weak" ? "弱市组" : "强市组"}
         </div>
       </td>
       <td className="whitespace-nowrap px-2 py-2 text-xs">
@@ -404,6 +406,11 @@ function KoujueTradeRow({
             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600">
               成交
             </span>
+          ) : mode === "skipped" ? (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
+              {t.skip === "skipped_holding" ? "同票持仓" :
+               t.skip === "skipped_later" ? "较晚触板" : "顺序不明"}
+            </span>
           ) : mode === "shared" ? (
             <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
               共用·走{t.tp}
@@ -413,7 +420,7 @@ function KoujueTradeRow({
               未启用
             </span>
           )}
-          {t.ov ? (
+          {t.ov && !t.skip ? (
             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
               持仓重叠
             </span>

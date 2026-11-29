@@ -32,7 +32,7 @@ from sqlalchemy import select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
 from alphaagent.server.services.high_relay import (
-    contracts, live_scan, pool as pool_mod, repository,
+    contracts, execution, live_scan, pair_rule, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
@@ -153,32 +153,47 @@ def _dyn_group_for_date(data_date: date) -> str:
 
 
 def _backfill_missing_pool_signals(data_date: date) -> int:
-    """盘中整天漏跑时,从当日池和真实日线补建可出手票的信号。
-
-    只处理尚无信号的可出手票;已有实时结果绝不覆写,雷达票仍只展示不触发。
-    与盘中扫描共用动态组和竞价门,随后按最高价判断触板、收盘价补展示行情。
-    """
+    """漏扫补建与盘中共用竞价候选和首触竞争,不按池顺序分别买入。"""
     pool = repository.load_pool(data_date)
     signals = repository.load_signal_map(data_date)
     missing = [entry for entry in pool if str(entry["vt_symbol"]) not in signals]
     if not missing:
         return 0
-    vts = sorted({str(entry["vt_symbol"]) for entry in missing})
+    vts = sorted({str(entry["vt_symbol"]) for entry in pool})
     bars = _load_bars(vts, data_date - timedelta(days=20), data_date)
     bmap = {(str(r.vt_symbol), r.trade_date.date()): r for r in bars.itertuples()} \
         if not bars.empty else {}
+    items = {vt: {"open_price": bmap[(vt, data_date)].open_price,
+                  "last_price": bmap[(vt, data_date)].close_price}
+             for vt in vts if (vt, data_date) in bmap}
     group = _dyn_group_for_date(data_date)
-    created = 0
+    access = live_scan._prepare_pool_access(pool, items, group)
+    touch_map = repository.load_touch_map()
+    exact_touch_map = repository.load_exact_touch_map()
+    open_by_code = {str(sig["vt_symbol"]): sig
+                    for sig in repository.load_open_entry_signals()}
+    day_has_entry = any(sig.get("entry_price") is not None for sig in signals.values())
+    writes: list[tuple[str, dict[str, object]]] = []
+    touches: list[tuple[str, dict[str, object], float]] = []
     for entry in missing:
-        strong_ok, scan_entry = live_scan._strong_access(entry, group)
-        weak_hit = str(entry.get("weak_point") or "—") != "—"
-        weak_ok = weak_hit and (group in ("weak", "both")
-                                or str(entry.get("weak_point")) in contracts.COMMON_POINT_KEYS)
-        if not (strong_ok or weak_ok):
-            continue
         vt = str(entry["vt_symbol"])
-        point = str(entry["weak_point"]) if weak_ok else str(entry.get("point") or "—")
-        level = "A" if weak_ok else str(entry.get("level") or "—")
+        acc = access[vt]
+        original_ok = bool(acc["original_ok"])
+        original_candidate = bool(acc["original_candidate"])
+        pair_candidate = bool(acc["special_candidate"])
+        if not original_candidate and not pair_candidate:
+            continue
+        special = pair_candidate and not original_ok
+        if special:
+            strong_ok, weak_ok = True, False
+            scan_entry = {**entry, "auction_gate": "today_0_4"}
+        else:
+            strong_ok = bool(acc["strong_ok"])
+            weak_ok = bool(acc["weak_ok"])
+            scan_entry = acc["scan_entry"]
+        point = pair_rule.PAIR_POINT if special else (
+            str(entry["weak_point"]) if weak_ok else str(entry.get("point") or "—"))
+        level = "A" if special or weak_ok else str(entry.get("level") or "—")
         patch: dict[str, object] = {
             "name": entry.get("name"), "group4": entry.get("group4"),
             "point": point, "level": level,
@@ -188,8 +203,8 @@ def _backfill_missing_pool_signals(data_date: date) -> int:
         }
         bar = bmap.get((vt, data_date))
         if bar is None:
-            repository.upsert_signal(data_date, vt, status="no_trigger", **patch)
-            created += 1
+            patch["status"] = "no_trigger"
+            writes.append((vt, patch))
             continue
         prev_close = float(entry["prev_close"])
         limit_price = float(entry["limit_price"])
@@ -200,28 +215,59 @@ def _backfill_missing_pool_signals(data_date: date) -> int:
             "last_price": close_price,
             "change_pct": round((close_price / prev_close - 1) * 100, 3),
         })
-        terminal = live_scan._first_jump_status(
-            scan_entry, open_pct, strong_ok=strong_ok, weak_ok=weak_ok,
-        )
-        if terminal is not None:
-            patch["status"] = terminal
+        if special:
+            if not pair_rule.pair_open_ok(open_pct):
+                patch["status"] = "skipped_auction"
         else:
-            point, level = live_scan._point_after_auction(
-                entry, open_pct, weak_ok=weak_ok, point=point,
-            )
-            patch["point"] = point
-            patch["level"] = level
+            terminal = live_scan._first_jump_status(
+                scan_entry, open_pct, strong_ok=strong_ok, weak_ok=weak_ok)
+            if terminal is not None:
+                patch["status"] = terminal
+            else:
+                point, level = live_scan._point_after_auction(
+                    entry, open_pct, weak_ok=weak_ok, point=point)
+                patch["point"] = point
+                patch["level"] = level
+        if patch.get("status") is None:
             if float(bar.high_price) < limit_price - 1e-6:
                 patch["status"] = "no_trigger"
             else:
+                touches.append((vt, patch, limit_price))
+                continue
+        writes.append((vt, patch))
+
+    if touches:
+        free_touches = []
+        for vt, patch, limit_price in touches:
+            prior = open_by_code.get(vt)
+            if prior is not None and prior["trade_date"] < data_date:
+                patch["status"] = execution.SKIPPED_HOLDING
+                writes.append((vt, patch))
+            else:
+                free_touches.append((vt, patch, limit_price))
+        touches = free_touches
+    if touches and day_has_entry:
+        for vt, patch, _ in touches:
+            patch["status"] = execution.SKIPPED_LATER
+            writes.append((vt, patch))
+    elif touches:
+        winner, _ = execution.choose_historical_first_touch(
+            [(vt, vt) for vt, _, _ in touches], data_date, touch_map, exact_touch_map)
+        for vt, patch, limit_price in touches:
+            if winner is None:
+                patch["status"] = execution.SKIPPED_TIMING
+            elif vt == winner:
                 patch.update(status="entered", entry_price=limit_price)
+            else:
+                patch["status"] = execution.SKIPPED_LATER
+            writes.append((vt, patch))
+    for vt, patch in writes:
         repository.upsert_signal(data_date, vt, **patch)
-        created += 1
-    return created
+    return len(writes)
 
 
 def _settle_residual_signals(data_date: date) -> int:
-    """定版 ≤ data_date 仍挂在 watching/sealed_watch 的信号(扫描漏检兜底)。"""
+    """定版残留watching:同日复原首触竞争,跨日只做同票持仓去重。"""
     schema.ensure_schema_once(get_engine())
     with session_scope() as session:
         rows = session.execute(
@@ -229,44 +275,87 @@ def _settle_residual_signals(data_date: date) -> int:
             .where(schema.hpr_signals.c.trade_date <= data_date)
             .where(schema.hpr_signals.c.status.in_(["watching", "sealed_watch"]))
         ).mappings().all()
+        entries = [dict(r) for r in session.execute(
+            select(schema.hpr_signals)
+            .where(schema.hpr_signals.c.trade_date <= data_date)
+            .where(schema.hpr_signals.c.entry_price.is_not(None))
+        ).mappings().all()]
     pend = [dict(r) for r in rows]
     if not pend:
         return 0
     vts = sorted({str(r["vt_symbol"]) for r in pend})
     start = min(r["trade_date"] for r in pend)
     bars = _load_bars(vts, start, data_date)
-    # pandas3: itertuples 的 trade_date 是 Timestamp,信号侧是 date——统一 .date() 作键
     bmap = {(str(r.vt_symbol), r.trade_date.date()): r for r in bars.itertuples()} \
         if not bars.empty else {}
-
+    touch_map = repository.load_touch_map()
+    exact_touch_map = repository.load_exact_touch_map()
     settled = 0
-    for sig in pend:
-        vt = str(sig["vt_symbol"])
-        day = sig["trade_date"]
-        limit_price = float(sig["limit_price"])
-        bar = bmap.get((vt, day))
-        status = str(sig["status"])
-        # 已有行的基础字段随行带回(裸 upsert 缺 prev_close/limit_price 列,
-        # INSERT 阶段就撞非空约束——停牌票无当日日线走 bar is None 分支时踩过,2026-09-30)
-        sig_base = {k: sig.get(k) for k in
-                    ("name", "group4", "point", "prev_close", "limit_price")}
-        if bar is None:
-            repository.upsert_signal(day, vt, status="no_trigger", **sig_base)
+
+    def occupied(vt_symbol: str, day: date) -> bool:
+        for entry in entries:
+            if str(entry.get("vt_symbol")) != vt_symbol:
+                continue
+            entry_day = entry["trade_date"]
+            exit_day = entry.get("exit_date")
+            if entry_day < day and (exit_day is None or day <= exit_day):
+                return True
+        return False
+
+    for day in sorted({r["trade_date"] for r in pend}):
+        daily = [r for r in pend if r["trade_date"] == day]
+        touches: list[tuple[str, dict[str, object], float]] = []
+        for sig in daily:
+            vt = str(sig["vt_symbol"])
+            limit_price = float(sig["limit_price"])
+            bar = bmap.get((vt, day))
+            sig_base = {k: sig.get(k) for k in
+                        ("name", "group4", "point", "prev_close", "limit_price")}
+            if bar is None:
+                repository.upsert_signal(day, vt, status="no_trigger", **sig_base)
+                settled += 1
+                continue
+            prev_close = float(sig["prev_close"]) if sig.get("prev_close") else None
+            open_pct = ((float(bar.open_price) / prev_close - 1) * 100
+                        if prev_close else None)
+            if open_pct is not None and open_pct >= contracts.TODAY_CAP:
+                repository.upsert_signal(day, vt, status="skipped_gap", **sig_base)
+            elif float(bar.high_price) < limit_price - 1e-6:
+                repository.upsert_signal(day, vt, status="no_trigger", **sig_base)
+            else:
+                sig_base["auction_pct"] = round(open_pct, 2) if open_pct is not None else None
+                touches.append((vt, sig_base, limit_price))
+                continue
             settled += 1
+        if not touches:
             continue
-        # 补录兜底(链式口径): 开盘≥9.5%顶格不命中;触板即买;没触板=no_trigger
-        prev_close = float(sig["prev_close"]) if sig.get("prev_close") else None
-        open_pct = (float(bar.open_price) / prev_close - 1) * 100 if prev_close else None
-        if open_pct is not None and open_pct >= contracts.TODAY_CAP:
-            repository.upsert_signal(day, vt, status="skipped_gap", **sig_base)
-        elif float(bar.high_price) < limit_price - 1e-6:
-            repository.upsert_signal(day, vt, status="no_trigger", **sig_base)
-        else:
-            repository.upsert_signal(day, vt, status="entered",
-                                     entry_price=limit_price,
-                                     auction_pct=round(open_pct, 2) if open_pct is not None else None,
-                                     **sig_base)
-        settled += 1
+        free_touches = []
+        for vt, patch, limit_price in touches:
+            if occupied(vt, day):
+                repository.upsert_signal(day, vt, status=execution.SKIPPED_HOLDING, **patch)
+                settled += 1
+            else:
+                free_touches.append((vt, patch, limit_price))
+        touches = free_touches
+        if not touches:
+            continue
+        if any(entry["trade_date"] == day for entry in entries):
+            for vt, patch, _ in touches:
+                repository.upsert_signal(day, vt, status=execution.SKIPPED_LATER, **patch)
+                settled += 1
+            continue
+        winner, _ = execution.choose_historical_first_touch(
+            [(vt, vt) for vt, _, _ in touches], day, touch_map, exact_touch_map)
+        for vt, patch, limit_price in touches:
+            if winner is None:
+                repository.upsert_signal(day, vt, status=execution.SKIPPED_TIMING, **patch)
+            elif vt == winner:
+                repository.upsert_signal(day, vt, status="entered",
+                                         entry_price=limit_price, **patch)
+                entries.append({"trade_date": day, "exit_date": None, "vt_symbol": vt})
+            else:
+                repository.upsert_signal(day, vt, status=execution.SKIPPED_LATER, **patch)
+            settled += 1
     return settled
 
 

@@ -4,19 +4,21 @@ import { apiClient } from "./client";
 // 策略口径以后端 high_relay/contracts.py 与 /rules 契约为唯一事实源。
 // 买点 = 昨日恰好2/3连板,链区间(前几板开盘%+换手窗)命中且今天开盘在口诀窗内,
 // 触涨停价即打(低吸类低开直接买);开盘≥9.5%顶格不命中(正常开盘口径)。
-// 池 = 昨日2/3连板全量(雷达);强市八条+弱市K系按月切组,通用组=K5+B1·转温分支。
+// 池 = 昨日2/3连板全量(雷达);强市八条+弱市K系按月切组,通用组=K5+B1·转温+奇兵。
 
 export type HprPoint =
   | "A1" | "A2" | "B1" | "B2" | "C1"
   | "A3" | "B3" | "C2" | "C3" | "—";   // v6.0:A=阳/B=阴/C=中性(字母跨板位统一,E退休);v6.11:C3一字换手拆自C2
 export type HprWeakPoint = "K2" | "K4" | "K5" | "K9" | "K3" | "K10";   // 弱市组(v7.0;v7.7 K7退役;v7.30 K10新增)
-export type HprAnyPoint = HprPoint | HprWeakPoint;   // 动态口诀组:点位可能是两组任一编号
+export type HprSpecialPoint = "S1";   // 通用组·奇兵:跨行情常开,不参加月组投票
+export type HprAnyPoint = HprPoint | HprWeakPoint | HprSpecialPoint;
 export type HprGroup4 = "二接三阴" | "二接三阳" | "三接四阴" | "三接四阳";
 export type HprDynGroup = "weak" | "strong" | "both";
 
 export type HprStatus =
   | "watching" | "sealed_watch" | "entered" | "holding" | "pending_exit" | "closed"
-  | "skipped_auction" | "skipped_gap" | "late_touch" | "no_trigger";
+  | "skipped_auction" | "skipped_gap" | "late_touch" | "no_trigger" | "skipped_priority"
+  | "skipped_holding" | "skipped_later" | "skipped_timing";
 
 /** 口诀候选分支(实时候选2026-10-14):子项级——A1 有低开等强开/平开等温开两档,
  * 链重叠票(C2×A3·B3)/跨组(K2/K5)按竞价窗各走各条;首条=定型归属 */
@@ -37,7 +39,7 @@ export interface HprLiveEntry {
   level: "A" | "B" | "—";
   actionable: boolean;
   avoid_static: string | null;
-  auction_gate: "a2_0_9.5" | "b2_4_7" | null;
+  auction_gate: "a2_0_9.5" | "b2_4_7" | "today_0_4" | null;
   /** 出手条件人话(今天开多少+怎么买;多分支链重叠票为条件表;point="—"为 null) */
   action_hint: string | null;
   /** 出手今开窗列表(全部候选分支窗;无窗为空数组) */
@@ -92,6 +94,12 @@ export interface HprLiveEntry {
     | "weak_open_auction" | "intraday_break"
     | null;
   ret_pct: number | null;
+  /** S1 奇兵·双三换手:恰好两只三板时的己方/对手一板换手与0~4窗 */
+  pair_candidate?: boolean;
+  pair_gate?: "today_0_4" | null;
+  pair_other_vt_symbol?: string | null;
+  pair_other_b1_turn?: number | null;
+  pair_b1_turn?: number | null;
 }
 
 export interface HprLivePayload {
@@ -112,6 +120,7 @@ export interface HprLivePayload {
     by_group: Record<string, number>;
     by_point: Record<string, number>;
     by_weak_point?: Record<string, number>;
+    by_special_point?: Record<string, number>;
     by_status: Record<string, number>;
   };
   /** 昨日主板非ST涨停家数(信息项) */
@@ -223,6 +232,11 @@ export interface HprBacktestReport {
   dyn_sim_yearly?: ({ year: string } & HprStats)[];
   /** v7.4 动态组实盘口径的一年的成绩(2020起七年,含复利/相加列) */
   dyn_sim_totals?: HprYearlyTotal[];
+  /** 旧版仅同票去重的回归审计基准,不另作产品卡 */
+  dyn_legacy_totals?: HprYearlyTotal[];
+  /** 同一首触账户下不含奇兵的审计基准,不另作一套产品收益 */
+  dyn_without_qibing_yearly?: ({ year: string } & HprStats)[];
+  dyn_without_qibing_totals?: HprYearlyTotal[];
   /** v7.3 两组全开对照(14条都打,全时段)分年成绩 */
   dyn_open_yearly?: ({ year: string } & HprStats)[];
   /** v7.5 动态组实盘口径分条分年(key=出手编号;月度另含 all=全部出手) */
@@ -231,6 +245,17 @@ export interface HprBacktestReport {
   dyn_point_totals?: Record<string, HprStats>;
   /** v7.5 未启用时代参考层(全量命中)——实盘无成交的格子灰字显示 */
   ref_point_yearly?: Record<string, ({ year: string } & HprStats)[]>;
+  execution_coverage?: {
+    mode: "first_touch_same_day";
+    candidate_n: number;
+    skipped_holding: number;
+    skipped_later: number;
+    skipped_timing: number;
+    ambiguous_days: string[];
+    touch_from: string | null;
+    touch_to: string | null;
+    note: string;
+  };
   built_at?: string | null;
 }
 
@@ -260,8 +285,8 @@ export interface HprBacktestPayload {
 export interface HprLedgerTrade {
   vt_symbol: string;
   name: string;
-  /** v7.3 动态组交割单含 K 系出手点(当月弱市组启用的成交笔) */
-  point: HprPoint | HprWeakPoint;
+  /** 动态组+通用组+奇兵共用同日首触规则的实际出手点 */
+  point: HprAnyPoint;
   level: "A" | "B" | "—";
   group4: HprGroup4;
   entry_price: number | null;
@@ -350,8 +375,9 @@ export interface HprRulesPayload {
   weak_cheat_rows: HprCheatRow[];        // 弱市组K系速查表(v7.2 起规则页并列渲染)
   weak_point_boards: Record<string, string>;  // K2→打4板(K系板位归属)
   dyn_group_window: number;                   // 动态组滚动窗宽月数(v7.15=9,机制区算法说明用)
-  dyn_always_on: string[];                    // 通用组整点/分支(K5+B1·转温,速查表分区+徽章)
-  common_cheat_rows: HprCheatRow[];           // 通用组速查表(v7.17第三组;weak_cheat_rows已排除通用组行)
+  dyn_always_on: string[];                    // 通用组常开清单(K5+B1·转温+奇兵)
+  common_cheat_rows: HprCheatRow[];           // 通用组普通常开口诀
+  special_cheat_rows?: HprCheatRow[];          // 通用组·奇兵(首条S1 奇兵·双三换手)
   falsified_rules: string[];
   risk_notes: string[];
   ths_pool_conditions: Record<string, string>;
@@ -434,10 +460,11 @@ export interface HprKoujueTrade {
   xp: number | null;         // 卖出价
   xr: string | null;         // 卖出原因
   r: number | null;          // E3 收益%
-  ov: boolean;               // 同票持仓重叠(真实买不进)
+  ov: boolean;               // 同票持仓占用或同日让位(真实未成交)
   st: HprDynGroup;           // 当月动态组状态
-  tk: boolean;               // 该口诀当月是否成交
+  tk: boolean;               // 该口诀是否实际成交
   tp: HprAnyPoint | null;    // 实际成交口诀(双命中时可能不是本行)
+  skip?: "skipped_holding" | "skipped_later" | "skipped_timing" | null;
   b1o: number | null;        // 一板开盘%
   b2o: number | null;        // 二板开盘%
   b3o: number | null;        // 三板开盘%

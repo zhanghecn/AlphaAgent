@@ -32,7 +32,9 @@ from sqlalchemy import select
 
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine
-from alphaagent.server.services.high_relay import contracts, pool as pool_mod, repository
+from alphaagent.server.services.high_relay import (
+    contracts, execution, pair_rule, pool as pool_mod, repository,
+)
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
 REPLAY_START = pd.Timestamp("2023-01-01")   # 报告主统计起点(强市组锚点窗口,不变)
@@ -118,7 +120,9 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         "avoid_stats": _avoid_stats(done),
         "radar": _radar_stats(done),
     }
-    payload["ledger_days"] = _ledger_days(frames["all"], repository.load_touch_map())
+    touch_map = repository.load_touch_map()
+    exact_touch_map = repository.load_exact_touch_map()
+    payload["ledger_days"] = _ledger_days(frames["all"], touch_map)
     # v7.1:dyn_trades 用全时段(2020 起)——切换历史完整六年;
     # v7.3 月状态也由这份轻表派生(单一数据源,构建一次共用)
     dyn_trades = _dyn_trades(done_all)
@@ -141,62 +145,101 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     through_month = pd.Timestamp(data_end).strftime("%Y-%m") if pd.notna(data_end) else None
     month_states = contracts.dyn_month_states(dyn_trades, through_month=through_month)
     payload["dyn_month_states"] = month_states
-    # v7.24 规则页口诀下钻:每笔命中一只历史票(含条件字段/当月组状态/是否成交)。
-    # 与 dyn_trades 的轻表不同,这里保留代码/名称/买卖价/收益和判定条件,
-    # 供规则页点口诀直接排查;未启用组的命中保留并以 tk=False 标注为参考。
-    hit_frame = done_all[(done_all["方案点"] != "—")
-                         | (done_all["弱口诀"] != "—")].copy()
-    # v7.28 展示成绩单一来源:规则页/题库直接读这份(成交口径,点+分支),
-    # 不再手写 POINT_STATS/速查表 stat——口径一处算,多处读。
+    # v7.40 所有口诀只负责选票,同一天真实触板后才竞争一个成交名额。
+    # 不同股票跨日不互斥;同票持仓未退出不重复买,不再捆绑跨日全仓限制。
+    # 不再存在“原口诀候选优先”:同票多口诀先确定归属,跨票谁先触板谁成交。
+    original_hits = done_all[(done_all["方案点"] != "—")
+                             | (done_all["弱口诀"] != "—")].copy()
 
     def _dyn_take(row) -> str:
-        """按当月组与通用整点/分支决定是否出手;切换判定轻表不受常驻影响。"""
         st = contracts.dyn_state_at(month_states, str(row["月"]))
         wk = str(row["弱口诀"]) if row["弱口诀"] == row["弱口诀"] else "—"
         return contracts.dyn_take_point(st, str(row["方案点"]), wk, row.get("方案子项"))
 
     take = done_all.apply(_dyn_take, axis=1)
-    # v7.34 高价锁仓回避:命中也不买——动态模拟不出手(成交口径剔回避行)。
     _avoid_mask = done_all["回避"].fillna(False).astype(bool)
     take = take.where(~_avoid_mask, "")
-    dyn_sim = done_all[take != ""].copy()
-    dyn_sim["方案点"] = take[take != ""]      # 出手点=当月启用组命中编号
-    _mark_overlap(dyn_sim)
-    hit_frame["同票持仓重叠"] = False
-    hit_frame.loc[dyn_sim.index, "同票持仓重叠"] = dyn_sim["同票持仓重叠"]
+    if "S1候选" not in done_all.columns:
+        done_all["S1候选"] = False
+    pair_mask = (done_all["S1候选"].fillna(False).astype(bool) & ~_avoid_mask)
+
+    def _candidate_frame(mask: pd.Series, points: pd.Series) -> pd.DataFrame:
+        frame = done_all[mask].copy()
+        frame["方案点"] = points[mask].where(points[mask] != "", pair_rule.PAIR_POINT)
+        return frame
+
+    combined_candidates = _candidate_frame((take != "") | pair_mask, take)
+    executed, decisions = execution.first_touch_replay(combined_candidates, touch_map, exact_touch_map)
+    base_candidates = _candidate_frame(take != "", take)
+    base, _ = execution.first_touch_replay(base_candidates, touch_map, exact_touch_map)
+    # 旧版同票去重账本仅作回归审计,不参与新成绩计算或独立展示。
+    legacy = base_candidates.copy()
+    _mark_overlap(legacy)
+    legacy = legacy[~legacy["同票持仓重叠"]]
+    summary["dyn_legacy"] = _stats(legacy)
+    payload["dyn_legacy_totals"] = _yearly_totals(legacy)
+    summary["dyn_without_qibing"] = _stats(base)
+    summary["dyn_sim"] = _stats(executed)
+
+    # 历史票与主成绩读取同一次触板竞争结果;同票由别的口诀成交只算“共用”,
+    # 被其他股票持仓、较晚触板或顺序不明挡住才算未成交,不重复累计收益。
+    actual_by_event = {idx: str(row["方案点"]) for idx, row in executed.iterrows()}
+    skip_states = {execution.SKIPPED_HOLDING, execution.SKIPPED_LATER,
+                   execution.SKIPPED_TIMING}
+    original_hits["_执行状态"] = [
+        decisions.get(idx) if take.loc[idx] else None for idx in original_hits.index
+    ]
+    pair_hits = done_all[done_all["S1候选"].fillna(False).astype(bool)].copy()
+    pair_hits["方案点"] = pair_rule.PAIR_POINT
+    pair_hits["方案子项"] = ""
+    pair_hits["弱口诀"] = "—"
+    pair_hits["弱子项"] = ""
+    pair_hits["_执行状态"] = [decisions.get(idx) for idx in pair_hits.index]
+    hit_frames = []
+    for frame in (original_hits, pair_hits):
+        frame["_实际口诀"] = [actual_by_event.get(idx) for idx in frame.index]
+        frame["同票持仓重叠"] = [status in skip_states for status in frame["_执行状态"]]
+        hit_frames.append(frame)
+    hit_frame = pd.concat(hit_frames, ignore_index=True)
     payload["koujue_trades"] = _koujue_trades(hit_frame, month_states)
     payload["stat_rows"] = _stat_rows(payload["koujue_trades"])
-    executed = dyn_sim[~dyn_sim["同票持仓重叠"]]
-    summary["dyn_sim"] = _stats(executed)
-    # 全开对照=两组任一命中(全时段并集,弱口诀空值口径与轻表一致:notna 且非「—」);
-    # v7.34 高价锁仓回避是跨口诀硬规则,对照世界同样不买。
-    dyn_open = done_all[((done_all["弱口诀"].notna() & (done_all["弱口诀"] != "—"))
-                         | (done_all["方案点"] != "—"))
-                        & ~_avoid_mask]
-    dyn_open = dyn_open.copy()
-    dyn_open["同票持仓重叠"] = _mark_overlap_any(dyn_open)
-    open_executed = dyn_open[~dyn_open["同票持仓重叠"]]
-    summary["dyn_open_all"] = _stats(open_executed)
+
+    # 全开对照也走同一触板竞争器,只取消强弱月组过滤,不另建收益口径。
+    weak_all = done_all["弱口诀"].fillna("—").astype(str)
+    open_points = weak_all.where(weak_all != "—", done_all["方案点"].astype(str))
+    open_points = open_points.where(open_points != "—", "").where(~_avoid_mask, "")
+    open_candidates = _candidate_frame((open_points != "") | pair_mask, open_points)
+    open_combined, _ = execution.first_touch_replay(open_candidates, touch_map, exact_touch_map)
+    summary["dyn_open_all"] = _stats(open_combined)
     payload["dyn_sim_yearly"] = _yearly(executed)
     payload["dyn_sim_totals"] = _yearly_totals(executed)
-    payload["dyn_open_yearly"] = _yearly(open_executed)
-    # v7.5 分年/月度明细=动态组实盘口径(按出手编号分组,当月启用组才成交)——
-    # 分年明细表整表统一实盘口径,不再混研究口径全量行(K 系 2024 起/八条 2021-22
-    # 无成交即 --);口诀体检数字留合计卡(强市 2023+ 研究)与弱市卡(时代段);
-    # all=全部出手(与 dyn_sim 同源),供月度筛选「全部」键
+    payload["dyn_without_qibing_yearly"] = _yearly(base)
+    payload["dyn_without_qibing_totals"] = _yearly_totals(base)
+    payload["dyn_open_yearly"] = _yearly(open_combined)
     payload["dyn_point_yearly"] = {pk: _yearly(g_) for pk, g_ in executed.groupby("方案点")}
     payload["dyn_point_monthly"] = {pk: _monthly(g_) for pk, g_ in executed.groupby("方案点")}
     payload["dyn_point_totals"] = {pk: _stats(g_) for pk, g_ in executed.groupby("方案点")}
     payload["dyn_point_monthly"]["all"] = _monthly(executed)
-    # 未启用时代的参考层(全量命中,灰字显示):八条 2020-22/K 系 2023+ 实盘无成交的格
-    # 子给「若硬做会怎样」的体检数字——v7.4 丢的是这层,实盘口径(正常色)优先不混
     payload["ref_point_yearly"] = {
         **{pk: _yearly(done_all[done_all["方案点"] == pk]) for pk in contracts.POINT_KEYS},
         **{k: _yearly(done_all[done_all["弱口诀"] == k]) for k in contracts.WEAK_POINT_KEYS},
     }
-    # v7.3 动态组口径交割单:按月状态过滤的出手笔(实盘纪律=当月启用组才成交),
-    # 重叠标注按出手笔重算(比全量标更贴实盘);旧物化无此键时 API 兜底 ledger_days
-    payload["dyn_ledger_days"] = _ledger_days(dyn_sim, repository.load_touch_map())
+    payload["dyn_ledger_days"] = _ledger_days(executed, touch_map)
+    timing_days = sorted({pd.Timestamp(done_all.loc[idx, "买入日"]).date().isoformat()
+                          for idx, status in decisions.items()
+                          if status == execution.SKIPPED_TIMING})
+    touch_days = sorted({day for _, day in touch_map})
+    payload["execution_coverage"] = {
+        "mode": "first_touch_same_day",
+        "candidate_n": int(len(combined_candidates)),
+        "skipped_holding": sum(s == execution.SKIPPED_HOLDING for s in decisions.values()),
+        "skipped_later": sum(s == execution.SKIPPED_LATER for s in decisions.values()),
+        "skipped_timing": sum(s == execution.SKIPPED_TIMING for s in decisions.values()),
+        "ambiguous_days": timing_days,
+        "touch_from": touch_days[0].isoformat() if touch_days else None,
+        "touch_to": touch_days[-1].isoformat() if touch_days else None,
+        "note": "同日首触一只,跨日不同股票不互斥,同票未卖不重复;同桶双方有秒级归档时优先复核,无法分辨先后不猜顺序",
+    }
     if bars is not None:
         payload["pose_cases"] = _pose_cases(E, bars)
     return payload
@@ -235,19 +278,6 @@ def _dyn_trades(done: pd.DataFrame) -> list[dict[str, object]]:
     return out
 
 
-def _mark_overlap_any(hit: pd.DataFrame) -> pd.Series:
-    """全组命中的同票持仓重叠标记(弱市组优先),供口诀逐笔明细用。
-
-    _mark_overlap 只认「方案点」列;弱口诀命中在事件表里方案点可能为「—」,
-    这里先把弱口诀覆盖到方案点再复用同一套一票一份模拟(只改副本,不动原表)。
-    """
-    work = hit.copy()
-    weak = work["弱口诀"].fillna("—").astype(str)
-    work["方案点"] = weak.where(weak != "—", work["方案点"].astype(str))
-    _mark_overlap(work)
-    return work["同票持仓重叠"]
-
-
 def _koujue_trades(done: pd.DataFrame,
                    month_states: dict[str, str]) -> list[dict[str, object]]:
     """规则页「点口诀看历史票」逐笔明细(v7.24)。
@@ -271,7 +301,9 @@ def _koujue_trades(done: pd.DataFrame,
         strong_no = _text(r.get("方案点")) or "—"
         sub = _text(r.get("方案子项")) or ""
         weak_sub = _text(r.get("弱子项")) or sub
-        take = contracts.dyn_take_point(state, strong_no, weak_no, sub)
+        eligible_take = contracts.dyn_take_point(state, strong_no, weak_no, sub)
+        # 同票可能同时命中S1与原口诀;实际成交归属以统一触板竞争结果为准。
+        take = _text(r.get("_实际口诀")) or eligible_take
         # v7.34 高价锁仓回避行=命中也不买:tk 恒 false(面板保留可考,不计成交)。
         avoid_hit = bool(r.get("回避"))
         base: dict[str, object] = {
@@ -284,6 +316,7 @@ def _koujue_trades(done: pd.DataFrame,
             "xd": _text(r.get("E3退出日")), "xp": _sr(r.get("E3退出价"), 3),
             "xr": _text(r.get("E3原因")), "r": _sr(r["E3%"], 2),
             "ov": bool(r["同票持仓重叠"]), "st": state,
+            "skip": _text(r.get("_执行状态")),
             "b1o": _sr(r.get("b1开盘%"), 2), "b2o": _sr(r.get("b2开盘%"), 2),
             "b3o": _sr(r.get("b3开盘%"), 2),
             "b1t": _sr(r.get("b1换手%"), 2), "b2t": _sr(r.get("b2换手%"), 2),
@@ -356,6 +389,7 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         engine, parse_dates=["trade_date"])
     bars = bars[bars["vt_symbol"].isin(set(universe["vt_symbol"]))].copy()
     bars = pool_mod.derive_daily(bars)
+    pair_leaders = pair_rule.board3_pair_leaders(bars)
     g = bars.groupby("sid", sort=False)
     for k in range(1, MAX_K + 1):
         bars[f"n{k}_close"] = g["close_price"].shift(-k)
@@ -416,6 +450,9 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
                                       buy_price=buy, n_board=n_board,
                                       b2_turn=rec.get("b2_turn"),
                                       b3_turn=rec.get("b3_turn"))
+        pair = pair_leaders.get(pd.Timestamp(cols["trade_date"][i_last])) if n_board == 3 else None
+        d1_candidate = bool(pair and pair["vt_symbol"] == str(bars["vt_symbol"].iat[i])
+                            and pair_rule.pair_open_ok(buy_open))
         sealed = bool(cols["is_lim"][i])
         n1c = bars["n1_close"].iat[i]
         n1o = bars["n1_open"].iat[i]
@@ -519,6 +556,9 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             "换手梯度": rec["turn_grad"],
             "一板/地基换手": rec.get("b1_f_turn_ratio"),
             "昨日涨停家数": int(cols["mkt_prev"][i]) if cols["mkt_prev"][i] == cols["mkt_prev"][i] else None,
+            "S1候选": d1_candidate,
+            "S1一板换手": pair["b1_turn"] if d1_candidate and pair else None,
+            "S1对手一板换手": pair["other_b1_turn"] if d1_candidate and pair else None,
         })
     E = pd.DataFrame(rows)
     if E.empty:

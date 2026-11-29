@@ -1284,6 +1284,12 @@ hpr_pool_entries = Table(
     Column("weak_label", String(24), nullable=True),     # K5 贴零强开
     Column("weak_gate", String(64), nullable=True),
     Column("weak_hint", String(128), nullable=True),
+    # 通用组·奇兵 S1:两三板换手领先者与对手快照,盘中读库后仍需完整候选字段。
+    Column("pair_candidate", Boolean, nullable=False, server_default="false"),
+    Column("pair_gate", String(32), nullable=True),
+    Column("pair_other_vt_symbol", String(32), nullable=True),
+    Column("pair_other_b1_turn", Float, nullable=True),
+    Column("pair_b1_turn", Float, nullable=True),
     Column("rules_version", String(80), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
@@ -1763,6 +1769,12 @@ def _apply_compatible_schema_patches(engine) -> None:
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS weak_label VARCHAR(24)",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS weak_gate VARCHAR(64)",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS weak_hint VARCHAR(128)",
+        # v7.40 通用组·奇兵:池持久化必须保留S1候选及两票换手快照。
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_candidate BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_gate VARCHAR(32)",
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_other_vt_symbol VARCHAR(32)",
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_other_b1_turn FLOAT",
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_b1_turn FLOAT",
         # 实时候选重算(2026-10-14):补齐 A2透支/B2·B3姿态/C2锚点 四条判定腿的输入快照
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pre10_pct FLOAT",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS b1_f_turn_ratio FLOAT",

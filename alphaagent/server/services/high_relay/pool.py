@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
-from alphaagent.server.services.high_relay import contracts
+from alphaagent.server.services.high_relay import contracts, pair_rule
 
 _LOOKBACK_CAL_DAYS = 300  # ≈200 个交易日,覆盖 前波120(120)+h60(60)+ma30(30)+余量
 
@@ -708,6 +708,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
     name_map = universe.set_index("vt_symbol")["name"]
     bars = bars[bars["vt_symbol"].isin(set(universe["vt_symbol"]))].copy()
     bars = derive_daily(bars)
+    pair_leaders = pair_rule.board3_pair_leaders(bars)
     stats["eligible_universe"] = int(len(universe))
 
     mkt_prev = bars.loc[bars["trade_date"] == pd.Timestamp(data_date), "is_lim"].sum()
@@ -777,6 +778,18 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             if w not in weak_wins:
                 weak_wins.append(w)
         weak_gate = ",".join(f"today_{w[0]:g}_{w[1]:g}" for w in weak_wins) or None
+        pair = pair_leaders.get(pd.Timestamp(data_date)) if n_board == 3 else None
+        pair_candidate = bool(pair and pair["vt_symbol"] == str(row.vt_symbol))
+        # S1 只在原强/弱口诀都未命中时占编号;原命中保留原编号,另带两票字段。
+        pair_action_hint = None
+        if pair_candidate and point == "—" and weak_point == "—":
+            point = pair_rule.PAIR_POINT
+            branches = []
+            wins = [(pair_rule.PAIR_OPEN_LO, pair_rule.PAIR_OPEN_HI)]
+            gate = f"today_{pair_rule.PAIR_OPEN_LO:g}_{pair_rule.PAIR_OPEN_HI:g}"
+            pair_action_hint = "两三板一板换手更高;今开0~4,触板非一字买"
+            actionable = not avoid
+            n_actionable += int(actionable)
         prev_close = float(row.close_price)
         entries.append({
             "vt_symbol": str(row.vt_symbol),
@@ -788,7 +801,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             "actionable": actionable,
             "avoid_static": avoid or None,
             "auction_gate": gate,
-            "action_hint": action_hint(branches),
+            "action_hint": pair_action_hint or action_hint(branches),
             "today_windows": [[w[0], w[1]] for w in wins],
             "weak_point": weak_point,
             "weak_label": contracts.WEAK_POINT_LABELS.get(weak_point, "—"),
@@ -828,8 +841,15 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             "anchor_pos": rec.get("anchor_pos"),
             "anchor_dist": rec.get("anchor_dist"),
             "mkt_lim_tm1": int(mkt_prev),
+            "pair_candidate": pair_candidate,
+            "pair_gate": "today_0_4" if pair_candidate else None,
+            "pair_other_vt_symbol": pair["other_vt_symbol"] if pair_candidate and pair else None,
+            "pair_other_b1_turn": pair["other_b1_turn"] if pair_candidate and pair else None,
+            "pair_b1_turn": pair["b1_turn"] if pair_candidate and pair else None,
         })
     stats["actionable"] = n_actionable
+    stats["pool_S1"] = sum(1 for e in entries if e["pair_candidate"])
+    stats["act_S1"] = sum(1 for e in entries if e["point"] == pair_rule.PAIR_POINT and e["actionable"])
     stats["weak_pool"] = sum(1 for e in entries if e["weak_point"] != "—")
     for pk in contracts.POINT_KEYS:
         stats[f"pool_{pk}"] = sum(1 for e in entries if e["point"] == pk)

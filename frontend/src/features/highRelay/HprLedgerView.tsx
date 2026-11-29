@@ -18,7 +18,7 @@ const EXIT_REASON_LABELS: Record<string, string> = {
 };
 
 // v7.3 交割单切动态组口径:含 K 系出手点(当月弱市组启用的成交笔,紫色系)
-const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "K2", "K4", "K5", "K9", "K3", "K10"] as const;
+const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "K2", "K4", "K5", "K9", "K3", "K10", "S1"] as const;
 
 const POINT_BADGES: Record<string, { label: string; className: string }> = {
   A1: { label: "A1", className: "bg-rise/15 text-rise" },
@@ -36,9 +36,10 @@ const POINT_BADGES: Record<string, { label: string; className: string }> = {
   K9: { label: "K9", className: "bg-violet-500/15 text-violet-500" },
   K3: { label: "K3", className: "bg-violet-500/15 text-violet-500" },
   K10: { label: "K10", className: "bg-violet-500/15 text-violet-500" },
+  S1: { label: "S1·奇兵", className: "bg-emerald-500/15 text-emerald-500" },
 };
 
-/** 高位接力历史交割单:横向平铺列表(全部命中信号逐笔,不限仓位),支持月份/点/搜票筛选。 */
+/** 高位接力历史交割单:普通口诀与奇兵共用同日首触规则,支持月份/口诀/搜票筛选。 */
 export function HprLedgerView({
   ledgerDays,
   months,
@@ -81,7 +82,7 @@ export function HprLedgerView({
     <section aria-label="高位接力历史交割单" className="rounded-lg border">
       <div className="border-b px-4 py-2 text-xs text-muted-foreground">
         回测模拟口径(非实盘):<span className="text-foreground">动态口诀组纪律——每月自动切换启用组(近一年哪组赚得多用哪组),当月未启用组的命中不成交</span>(2020-01~07 双开期两组都出手/2020-08~2023-08 弱市组 K 系/2023-09 起强市组八条)
-        ;成交笔触板买涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径(与规则说明一致);不限仓位。同票持仓未退时的新信号标「持仓中」——真实买不进(T+1+一票一份),显示但不进收益汇总。实时前推成交随产品上线逐日沉淀。
+        ;成交笔触板买涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同一天多个合格候选谁第一个触板谁买,不同股票跨日不互斥,同一只股票未卖出时不重复买。主回测只列真实成交,实时前推成交随产品上线逐日沉淀。
       </div>
 
       <PointSummaryBar summaries={pointSummaries} />

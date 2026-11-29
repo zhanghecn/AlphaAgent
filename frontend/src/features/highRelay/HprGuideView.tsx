@@ -139,7 +139,8 @@ export function HprGuideView() {
               </ul>
             </div>
             <p className="text-xs leading-5 text-muted-foreground">
-              换手心法：二接三看二板换手（阳锁阴活），三接四先看三板换手，一板换手永远不用看。
+              换手心法：普通链式口诀二接三看二板换手、三接四先看三板换手；
+              奇兵组·双三换手例外,专门比较两只票的一板换手。
             </p>
           </div>
           <div className="rounded-md bg-primary/5 px-3 py-2">
@@ -154,7 +155,7 @@ export function HprGuideView() {
       {/* 速查表:13 条总表(组标题行分区),成绩=物化成交口径 */}
       <section className="rounded-lg border p-4" aria-label="口诀速查表">
         <div className="mb-1 text-sm font-semibold">
-          口诀速查表 · 全部 13 条
+          口诀速查表 · 原 13 条 + 奇兵 1 条
           <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">成绩＝成交口径·全时段</span>
         </div>
         <div className="mb-2 text-xs text-muted-foreground">
@@ -189,10 +190,16 @@ export function HprGuideView() {
             {rules.weak_cheat_rows.map((r) => renderCheatRow(r))}
             <tr className="border-b-2 border-muted/40">
               <td className="py-1 pr-3 text-[11px] font-semibold text-emerald-500/90" colSpan={8}>
-                通用组（K5 与 B1·转温跨行情常开）
+                通用组（K5 与 B1·转温跨行情常开；下方「奇兵」是通用组的另类补位分支）
               </td>
             </tr>
             {(rules.common_cheat_rows ?? []).map((r) => renderCheatRow(r, "通用组"))}
+            <tr className="border-b-2 border-muted/40">
+              <td className="py-1 pr-3 text-[11px] font-semibold text-emerald-500/90" colSpan={8}>
+                通用组 · 奇兵（常开但不参加月组投票；所有口诀同池,同日第一个触板者买入,收益并入统一成交清单）
+              </td>
+            </tr>
+            {(rules.special_cheat_rows ?? []).map((r) => renderCheatRow(r, "奇兵"))}
           </tbody>
         </table>
         {selected ? (

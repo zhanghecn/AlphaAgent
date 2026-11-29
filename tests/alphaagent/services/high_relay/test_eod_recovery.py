@@ -45,6 +45,9 @@ def _bars(rows: list[dict[str, object]]) -> pd.DataFrame:
 def _fake_bars(monkeypatch: pytest.MonkeyPatch, bars: pd.DataFrame) -> None:
     monkeypatch.setattr(eod_finalize, "_load_bars", lambda *_args: bars)
     monkeypatch.setattr(eod_finalize, "_dyn_group_for_date", lambda _date: "strong")
+    monkeypatch.setattr(eod_finalize.repository, "load_touch_map", lambda: {})
+    monkeypatch.setattr(eod_finalize.repository, "load_exact_touch_map", lambda: {})
+    monkeypatch.setattr(eod_finalize.repository, "load_open_entry_signals", lambda: [])
 
 
 def test_backfill_missing_pool_signal_uses_real_daily_bar(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,6 +124,37 @@ def test_backfill_missing_pool_signal_ignores_radar_and_existing_rows(
 
     assert created == 0
     assert writes == []
+
+
+def test_backfill_two_touches_uses_shared_first_touch_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    pool = [
+        _entry(),
+        _entry("600000.SSE", point="S1", auction_gate="today_0_4", pair_candidate=True),
+    ]
+    signals: dict[str, dict[str, object]] = {}
+    monkeypatch.setattr(eod_finalize.repository, "load_pool", lambda _date: pool)
+    monkeypatch.setattr(eod_finalize.repository, "load_signal_map", lambda _date: signals)
+    monkeypatch.setattr(
+        eod_finalize.repository, "upsert_signal",
+        lambda _date, vt, **fields: signals.setdefault(vt, {}).update(fields),
+    )
+    _fake_bars(monkeypatch, _bars([
+        {"vt_symbol": "603006.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 10.7, "high_price": 11.0, "low_price": 10.1, "close_price": 11.0},
+        {"vt_symbol": "600000.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 10.2, "high_price": 11.0, "low_price": 10.0, "close_price": 11.0},
+    ]))
+    monkeypatch.setattr(eod_finalize.repository, "load_touch_map", lambda: {
+        ("603006.SSE", DATA_DATE): "10:00",
+        ("600000.SSE", DATA_DATE): "09:45",
+    })
+
+    created = eod_finalize._backfill_missing_pool_signals(DATA_DATE)
+
+    assert created == 2
+    assert signals["600000.SSE"]["status"] == "entered"
+    assert signals["600000.SSE"]["point"] == "S1"
+    assert signals["603006.SSE"]["status"] == "skipped_later"
 
 
 def test_dyn_group_for_new_month_follows_live_latest_materialized_group(

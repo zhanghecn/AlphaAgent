@@ -46,6 +46,11 @@ const WEAK_POINT_SHORT: Record<string, string> = {
   K10: "K10 低价一字锁仓",
 };
 
+const QIBING_POINTS = ["S1"] as const;
+const QIBING_POINT_SHORT: Record<string, string> = {
+  S1: "S1 奇兵·双三换手",
+};
+
 export function HprBacktestView({
   report,
   rebuild,
@@ -127,7 +132,7 @@ export function HprBacktestView({
 
       <section className="rounded-lg border p-4">
         <div className="mb-2 text-sm font-semibold">
-          动态组实盘 · 一年的成绩(2020起,按月自动切换启用组)
+          动态组 + 通用组 · 一年的成绩(2020起,含奇兵组统一首触口径)
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-sm">
@@ -136,7 +141,7 @@ export function HprBacktestView({
                 <th className="py-2 text-left font-medium">年</th>
                 <th className="py-2 text-right font-medium">出手次数</th>
                 <th className="py-2 text-right font-medium">平均每笔</th>
-                <th className="py-2 text-right font-medium">1万本金滚动(复利)</th>
+                <th className="py-2 text-right font-medium">1万连乘(理论参考)</th>
                 <th className="py-2 text-right font-medium">每次固定1万(相加)</th>
               </tr>
             </thead>
@@ -164,9 +169,10 @@ export function HprBacktestView({
           </table>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          「1万本金滚动」=赚了不取走滚进下一笔(复利,1万×1.05×…连乘)——但要求每笔全仓押一票,
-          同月多票并行时实际介于两列之间;「每次固定1万」=每笔赚的落袋,下次还是1万。
-          同一只票拿着没卖出时不会重复买(交割单「持仓中」行);逐笔明细见「历史交割单」页。
+          跨日不同股票可以并行,「1万连乘」只是理论参考,不是可执行的全仓净值;
+          「每次固定1万」=每笔独立固定一份的收益相加。同一天只成交首触一只,同票未卖不重复买。
+          同一天所有口诀只选第一个真实触板者;不同股票跨日不互斥,同一只股票没卖出时不重复买。
+          逐笔明细见「历史交割单」页。
         </p>
       </section>
 
@@ -190,8 +196,8 @@ export function HprBacktestView({
           <section className="rounded-lg border border-primary/40 p-4">
             <div className="mb-2 flex flex-wrap items-baseline gap-x-6 gap-y-2">
               <div>
-                <span className="text-sm font-semibold text-primary">动态口诀组 · 实盘口径成绩</span>
-                <span className="ml-2 text-xs text-muted-foreground">每月自动切换启用组(题库/交割单同款判定)</span>
+                <span className="text-sm font-semibold text-primary">动态组 + 通用组 · 统一成交成绩</span>
+                <span className="ml-2 text-xs text-muted-foreground">含奇兵组,所有口诀共用同日首触规则</span>
               </div>
               <div>
                 <span className={cn("text-3xl font-bold font-mono tabular-nums", tone(ds.e3_pct))}>
@@ -214,9 +220,18 @@ export function HprBacktestView({
               </div>
             </div>
             <div className="text-xs text-muted-foreground">
-              2020-01~07 双开(暖机)两组都出手 · 2020-08~2023-08 弱市组 K 系 · 2023-09 起强市组八条——
-              切组历史与判定口径见规则页「获取最新口诀」;交割单页即此口径的逐笔明细。
+              普通口诀按月切组,通用组与奇兵常开;每天只成交首触一只,跨日不同股票不互斥。
+              不含奇兵的同口径对照为 {report.summary["dyn_without_qibing"]?.n ?? 0}笔·均
+              {formatPct(report.summary["dyn_without_qibing"]?.e3_pct ?? 0)};交割单与下方明细均为合并后的真实成交。
             </div>
+            {report.execution_coverage ? (
+              <div className="mt-1 text-[11px] text-muted-foreground">
+                首触时刻覆盖 {report.execution_coverage.touch_from ?? "--"} ~ {report.execution_coverage.touch_to ?? "--"};
+                只有一只真实触板候选时无需时刻;同桶候选都有秒级归档时优先复核,仍无法区分先后才不成交。
+                顺序不明 {report.execution_coverage.skipped_timing} 个候选 /
+                {report.execution_coverage.ambiguous_days.length} 个交易日,均未计入成交。
+              </div>
+            ) : null}
           </section>
         );
       })() : null}
@@ -281,7 +296,7 @@ export function HprBacktestView({
       </section>
 
       <section className="rounded-lg border p-4">
-        <div className="mb-2 text-sm font-semibold">分年明细 · 动态组实盘口径(格 = 平均每笔 · 小字 = 笔数·胜率)</div>
+        <div className="mb-2 text-sm font-semibold">分年明细 · 统一首触成交口径(格 = 平均每笔 · 小字 = 笔数·胜率)</div>
         <div className="mb-2 text-[11px] text-muted-foreground">
           正常色=实盘成交(上月末状态管本月):2020-01~07 双开暖机 → 2020-08~2023-08 弱市组 → 2023-09 起强市组;
           <span className="text-muted-foreground/70"> 灰字=该时代未启用组的参考(只体检不出手,如八条在 2021-22、K 系在 2024 起)</span>。
@@ -305,10 +320,10 @@ export function HprBacktestView({
               {(() => {
                 const cols = report.dyn_sim_yearly ?? report.yearly["all"] ?? [];
                 // v7.5 行序:强市八条 → K 系六条 → 动态组合计(整表实盘口径;旧物化兜底研究口径行)
-                const rowKeys: string[] = [...POINTS, ...WEAK_POINTS, "dyn"];
+                const rowKeys: string[] = [...POINTS, ...WEAK_POINTS, ...QIBING_POINTS, "dyn"];
                 const nameOf = (pk: string) =>
-                  pk === "dyn" ? "动态组实盘合计(按月切换)" :
-                  POINT_SHORT[pk] ?? WEAK_POINT_SHORT[pk] ?? pk;
+                  pk === "dyn" ? "统一成交合计(含奇兵)" :
+                  POINT_SHORT[pk] ?? WEAK_POINT_SHORT[pk] ?? QIBING_POINT_SHORT[pk] ?? pk;
                 return rowKeys.map((pk) => {
                   const src = pk === "dyn"
                     ? (report.dyn_sim_yearly ?? [])
@@ -386,7 +401,7 @@ export function HprBacktestView({
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold">月度明细 · 实盘口径</span>
           <span className="flex flex-wrap gap-1">
-            {[...POINTS, ...WEAK_POINTS, "all"].map((pk) => {
+            {[...POINTS, ...WEAK_POINTS, ...QIBING_POINTS, "all"].map((pk) => {
               const isK = pk.startsWith("K");
               return (
                 <button
@@ -404,7 +419,7 @@ export function HprBacktestView({
                         : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {pk === "all" ? "全部出手" : POINT_SHORT[pk] ?? WEAK_POINT_SHORT[pk] ?? pk}
+                  {pk === "all" ? "全部出手" : POINT_SHORT[pk] ?? WEAK_POINT_SHORT[pk] ?? QIBING_POINT_SHORT[pk] ?? pk}
                 </button>
               );
             })}
