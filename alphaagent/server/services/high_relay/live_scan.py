@@ -28,7 +28,7 @@ from sqlalchemy import text
 
 from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import (
-    contracts, execution, pair_rule, pool as pool_mod, repository,
+    contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
 
 logger = logging.getLogger(__name__)
@@ -168,11 +168,12 @@ def _point_after_auction(
 
 def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
                          group: str) -> dict[str, dict[str, object]]:
-    """整池统一过09:25门;原口诀与S1都只产生候选,不互相预设优先级。
+    """整池统一过09:25门；S1/S3都只产生候选，不预设跨票优先级。
 
-    原候选后来不触板就不会影响S1;同票原口诀与S1都合格时,仅口诀归属归原口诀。
-    不同股票谁先真实触板,由 execution.choose_first_touch 在触板时决定。
+    S3 的二板均开由同一 T-1 池内全部二板票计算；同票原口诀优先，双奇兵同开
+    时保留 S1 归属。不同股票谁先真实触板仍由 execution 决定。
     """
+    two_open_mean = ladder_rule.pool_two_open_mean(pool, items)
     access: dict[str, dict[str, object]] = {}
     for entry in pool:
         vt = str(entry["vt_symbol"])
@@ -181,7 +182,7 @@ def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
         weak_ok = weak_hit and (group in ("weak", "both")
                                 or str(entry.get("weak_point")) in contracts.COMMON_POINT_KEYS)
         original_candidate = ((strong_ok or weak_ok)
-                              and str(entry.get("point")) != pair_rule.PAIR_POINT)
+                              and str(entry.get("point")) not in contracts.QIBING_POINT_KEYS)
         item = items.get(vt) or {}
         prev_close = entry.get("prev_close")
         open_price = _num(item.get("open_price"))
@@ -191,12 +192,22 @@ def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
         if original_candidate and auction_pct is not None:
             original_ok = _first_jump_status(
                 scan_entry, auction_pct, strong_ok=strong_ok, weak_ok=weak_ok) is None
-        special_candidate = bool(entry.get("pair_candidate")) and not entry.get("avoid_static")
-        special_ok = (special_candidate and auction_pct is not None
-                      and pair_rule.pair_open_ok(auction_pct))
+        avoided = bool(entry.get("avoid_static"))
+        s1_candidate = bool(entry.get("pair_candidate")) and not avoided
+        s1_ok = (s1_candidate and auction_pct is not None
+                 and pair_rule.pair_open_ok(auction_pct))
+        triple_candidate = bool(entry.get("triple_candidate")) and not avoided
+        triple_ok = (triple_candidate and auction_pct is not None
+                     and ladder_rule.triple_open_ok(auction_pct, two_open_mean))
+        special_candidate = s1_candidate or triple_candidate
+        special_ok = bool(s1_ok or triple_ok)
+        special_point = (pair_rule.PAIR_POINT if s1_ok else ladder_rule.TRIPLE_POINT if triple_ok
+                         else pair_rule.PAIR_POINT if s1_candidate else ladder_rule.TRIPLE_POINT)
         access[vt] = {
             "original_ok": original_ok, "original_candidate": original_candidate,
             "special_ok": special_ok, "special_candidate": special_candidate,
+            "special_point": special_point, "s1_ok": bool(s1_ok), "triple_ok": bool(triple_ok),
+            "two_open_mean": two_open_mean,
             "scan_entry": scan_entry, "strong_ok": strong_ok, "weak_ok": weak_ok,
             "auction_pct": auction_pct,
         }
@@ -244,13 +255,13 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
         special = pair_candidate and not original_ok
         if special:
             strong_ok, weak_ok = True, False
-            scan_entry = {**entry, "auction_gate": "today_0_4"}
+            scan_entry = acc["scan_entry"]
         else:
             strong_ok = bool(acc["strong_ok"])
             weak_ok = bool(acc["weak_ok"])
             scan_entry = acc["scan_entry"]
         if special:
-            point, level = pair_rule.PAIR_POINT, "A"
+            point, level = str(acc["special_point"]), "A"
         elif weak_ok:
             point, level = str(entry["weak_point"]), "A"
         else:
@@ -285,12 +296,12 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
                 auction_pct = round((open_price / prev_close - 1) * 100, 2)
                 patch["auction_pct"] = auction_pct
                 if special:
-                    if not pair_rule.pair_open_ok(auction_pct):
+                    if not bool(acc["special_ok"]):
                         patch["status"] = "skipped_auction"
                         auction_skipped += 1
                         writes.append((vt, patch))
                         continue
-                    patch["point"] = pair_rule.PAIR_POINT
+                    patch["point"] = str(acc["special_point"])
                     patch["level"] = "A"
                 else:
                     term = _first_jump_status(scan_entry, auction_pct,
@@ -353,8 +364,8 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
 
 
 def holding_boards(sig: dict[str, object]) -> int:
-    """持仓连板高度=接力板数(二接三 2/三接四 3)+买入日起连板数(eod 维护 streak_h)。"""
-    n_board = 3 if str(sig.get("group4") or "").startswith("三接四") else 2
+    """持仓高度=接力板数+买入日起连板数；支持 S3 的数字高位组。"""
+    n_board = contracts.group4_n_board(sig.get("group4"))
     return n_board + int(sig.get("streak_h") or 0)
 
 

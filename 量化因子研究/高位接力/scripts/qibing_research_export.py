@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""奇兵后续研究数据导出（容器内运行，stdout 为 ZIP）。
+"""奇兵与梯队环境研究数据导出（容器内运行，stdout 为 ZIP）。
 
 复用当前 backtest.build_events、e3_exit、execution，不改产品口径。
-包含当前事件/候选/成交状态、四接五真实触板事件、双三/双四完整两票成员和首触表。
+包含当前事件/候选/成交状态、四接五及以上真实触板事件、双三/双四完整
+两票成员、每日二板及以上完整梯队快照和首触表。梯队快照保留次日未触板者。
+宇宙沿用产品当前主板非 ST/退名单，不是历史时点 ST/退名单；该既有数据限制
+不能被本研究脚本消除。只有 T-1 实际出现在梯队的股票才可被新规则选中，
+与盘前池一致；长期停牌后仅凭同票上一根 K 线形成的事件不纳入新增候选。
 """
 from __future__ import annotations
 
@@ -24,19 +28,23 @@ def log(*args) -> None:
     print(*args, file=sys.stderr, flush=True)
 
 
-def build_n4_events(bars: pd.DataFrame, name_map: dict[str, str]) -> pd.DataFrame:
-    """用当前 E3 卖出纪律补建四接五事件；只增加研究样本，不改产品事件池。"""
+def build_high_events(bars: pd.DataFrame, name_map: dict[str, str],
+                      min_n: int = 4) -> pd.DataFrame:
+    """用当前 E3 卖出纪律补建高位事件；只增加研究样本，不改产品事件池。"""
     ctx = pool_mod.make_ctx(bars)
     cols = {c: bars[c].to_numpy() for c in
             ["close_price", "open_price", "prev_close", "limit_price", "is_lim",
              "turnover_rate", "vol_rel5", "mkt_lim", "mkt_prev", "trade_date"]}
-    ev = bars[(bars["streak_prev"] == 4) & bars["touch"] & ~bars["one_word"]
+    ev = bars[(bars["streak_prev"] >= min_n) & bars["touch"] & ~bars["one_word"]
               & (bars["trade_date"] >= backtest.EVENTS_START)]
     rows: list[dict[str, object]] = []
     for i in ev.index.to_numpy():
         i = int(i)
         i_last = i - 1
-        rec = pool_mod.static_fields(ctx, i_last, 4)
+        n_board = int(bars["streak"].iat[i_last])
+        if n_board < min_n:
+            continue
+        rec = pool_mod.static_fields(ctx, i_last, n_board)
         if rec is None:
             continue
         td = pd.Timestamp(cols["trade_date"][i])
@@ -80,18 +88,19 @@ def build_n4_events(bars: pd.DataFrame, name_map: dict[str, str]) -> pd.DataFram
                 limit_up=bool(bars[f"n{k}_is_lim"].iat[i]),
                 limit_down=bool(bars[f"n{k}_is_dnlim"].iat[i]),
                 open_at_limit_down=bool(bars[f"n{k}_open_dnlim"].iat[i])))
-        e3 = e3_exit(sealed, 4, exit_days)
+        e3 = e3_exit(sealed, n_board, exit_days)
         unfinished = e3.unfinished
         exit_e3 = np.nan if unfinished else float(e3.price)
         e3_date = None if unfinished else i + int(e3.offset)
         e3_exit_date = (pd.Timestamp(bars["trade_date"].iat[e3_date]).date().isoformat()
                         if e3_date is not None else None)
         row: dict[str, object] = {
-            "_event_id": f"n4_{code}_{td.date().isoformat()}",
+            "_event_id": f"high{n_board}_{code}_{td.date().isoformat()}",
             "_bar_i": i,
             "代码": code, "名称": str(name_map.get(code) or ""), "买入日": td,
-            "组": "四接五", "四组": "四接五" + ("阳" if rec["foundation_yang"] else "阴"),
-            "N": 4, "阴阳": "阳" if rec["foundation_yang"] else "阴",
+            "组": f"{n_board}接{n_board + 1}",
+            "四组": f"{n_board}接{n_board + 1}" + ("阳" if rec["foundation_yang"] else "阴"),
+            "N": n_board, "阴阳": "阳" if rec["foundation_yang"] else "阴",
             "方案点": "—", "方案子项": "", "买入方式": "触板打板",
             "弱口诀": "—", "弱子项": "", "回避": "", "买价": buy,
             "涨停价": buy, "买入开盘%": buy_open, "封住": sealed,
@@ -118,7 +127,7 @@ def build_n4_events(bars: pd.DataFrame, name_map: dict[str, str]) -> pd.DataFram
                             if cols["mkt_prev"][i] == cols["mkt_prev"][i] else None),
             "S1候选": False,
         }
-        for k in range(1, 5):
+        for k in range(1, n_board + 1):
             row[f"b{k}板型"] = rec.get(f"b{k}_type")
             row[f"b{k}开盘%"] = rec.get(f"b{k}_open")
             row[f"b{k}换手%"] = rec.get(f"b{k}_turn")
@@ -127,7 +136,7 @@ def build_n4_events(bars: pd.DataFrame, name_map: dict[str, str]) -> pd.DataFram
     if len(out):
         out["月"] = out["买入日"].dt.strftime("%Y-%m")
         out["年"] = out["买入日"].dt.strftime("%Y")
-    log(f"四接五真实触板事件 {len(out)}")
+    log(f"{min_n}板及以上真实触板事件 {len(out)}")
     return out
 
 
@@ -135,8 +144,10 @@ def build_pairs(bars: pd.DataFrame, events: pd.DataFrame,
                 name_map: dict[str, str]) -> pd.DataFrame:
     """完整保留 T-1 恰好两只三板/四板的双方，包括次日未触板者。"""
     ctx = pool_mod.make_ctx(bars)
-    market_days = sorted(pd.Timestamp(d) for d in bars["trade_date"].unique()
-                         if pd.Timestamp(d) >= backtest.EVENTS_START)
+    all_market_days = sorted(pd.Timestamp(d) for d in bars["trade_date"].unique())
+    first = next(j for j, day in enumerate(all_market_days) if day >= backtest.EVENTS_START)
+    # 保留开始日前一个交易日，覆盖 2020 年首个买入日；其信号日在 2019 年末。
+    market_days = all_market_days[max(0, first - 1):]
     next_day = {day: market_days[j + 1] for j, day in enumerate(market_days[:-1])}
     day_positions = bars.groupby("trade_date", sort=False).indices
     event_by_key = {f"{r['代码']}|{pd.Timestamp(r['买入日']).date().isoformat()}": r["_event_id"]
@@ -193,14 +204,97 @@ def build_pairs(bars: pd.DataFrame, events: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
+def build_ladder(bars: pd.DataFrame, events: pd.DataFrame,
+                 name_map: dict[str, str]) -> pd.DataFrame:
+    """每日 T-1 二板及以上完整梯队，并连接 T 日 9:25 开盘与真实触板事件。
+
+    数量只由 T-1 收盘梯队决定；T 日开盘只来自当天开盘价。次日停牌、未触板、
+    一字和顶格都保留，不能把分母缩成后来可买或后来盈利的股票。
+    """
+    ctx = pool_mod.make_ctx(bars)
+    all_market_days = sorted(pd.Timestamp(d) for d in bars["trade_date"].unique())
+    first = next(j for j, day in enumerate(all_market_days) if day >= backtest.EVENTS_START)
+    # 保留开始日前一个交易日，覆盖 2020 年首个买入日；其信号日在 2019 年末。
+    market_days = all_market_days[max(0, first - 1):]
+    next_day = {day: market_days[j + 1] for j, day in enumerate(market_days[:-1])}
+    day_positions = bars.groupby("trade_date", sort=False).indices
+    event_by_key = {f"{r['代码']}|{pd.Timestamp(r['买入日']).date().isoformat()}": r["_event_id"]
+                    for _, r in events.iterrows()}
+    rows: list[dict[str, object]] = []
+    last = bars[(bars["streak"] >= 2) & bars["trade_date"].isin(next_day)]
+    for day, group in last.groupby("trade_date", sort=True):
+        tday = next_day[pd.Timestamp(day)]
+        today = bars.iloc[day_positions[tday]]
+        today_by_code = {str(r.vt_symbol): r for r in today.itertuples()}
+        high_n = int((group["streak"] >= 3).sum())
+        two_n = int((group["streak"] == 2).sum())
+        market_top = int(group["streak"].max())
+        for last_row in group.itertuples():
+            i_last = int(last_row.Index)
+            code = str(last_row.vt_symbol)
+            n_board = int(last_row.streak)
+            rec = pool_mod.static_fields(ctx, i_last, n_board) or {}
+            item = today_by_code.get(code)
+            key = f"{code}|{tday.date().isoformat()}"
+            open_pct = (round((float(item.open_price) / float(item.prev_close) - 1) * 100, 2)
+                        if item is not None and item.prev_close == item.prev_close
+                        and float(item.prev_close) > 0 else None)
+            row: dict[str, object] = {
+                "信号日": pd.Timestamp(day), "买入日": tday,
+                "代码": code, "名称": str(name_map.get(code) or ""), "N": n_board,
+                "event_id": event_by_key.get(key), "有次日行情": item is not None,
+                "买入开盘%": open_pct,
+                "触板": bool(item.touch) if item is not None else False,
+                "一字": bool(item.one_word) if item is not None else False,
+                "封住": bool(item.is_lim) if item is not None else False,
+                "可买触板": key in event_by_key,
+                "买价": (round(float(item.limit_price), 2) if item is not None else None),
+                "高位只数": high_n, "二板只数": two_n,
+                "同高只数": int((group["streak"] == n_board).sum()),
+                "更高只数": int((group["streak"] > n_board).sum()),
+                "市场最高板": market_top,
+                "昨日涨停家数": (int(last_row.mkt_lim)
+                                  if last_row.mkt_lim == last_row.mkt_lim else None),
+                "阴阳": ("阳" if rec.get("foundation_yang") else "阴") if rec else None,
+                "地基涨跌%": rec.get("foundation_chg"),
+                "距60日新高%": rec.get("dist_h60"), "距MA10%": rec.get("dist_ma10"),
+                "前波60日最高板": rec.get("prev_wave60"),
+                "前波120日最高板": rec.get("prev_wave120"),
+                "前10日涨幅%": rec.get("pre10_pct"), "前20日涨幅%": rec.get("pre20_pct"),
+                "首3日涨幅%": rec.get("pre3_pct"), "地基姿态": rec.get("foundation_pose"),
+                "地基距MA20%": rec.get("foundation_ma20_gap"),
+                "锚位%": rec.get("anchor_pos"), "锚距": rec.get("anchor_dist"),
+                "均线": rec.get("ma_state"), "链": rec.get("chain"),
+            }
+            for k in range(1, n_board + 1):
+                j = i_last - n_board + k
+                turn = bars["turnover_rate"].iat[j]
+                row[f"b{k}换手%"] = round(float(turn), 2) if turn == turn else None
+                if rec:
+                    row[f"b{k}开盘%"] = rec.get(f"b{k}_open")
+                    row[f"b{k}板型"] = rec.get(f"b{k}_type")
+                else:
+                    prev = bars["prev_close"].iat[j]
+                    op = bars["open_price"].iat[j]
+                    row[f"b{k}开盘%"] = (round((float(op) / float(prev) - 1) * 100, 2)
+                                          if prev == prev and float(prev) > 0 else None)
+                    row[f"b{k}板型"] = pool_mod.board_type(
+                        bool(bars["one_word"].iat[j]), float(bars["lshadow"].iat[j]))
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    log(f"完整梯队快照 {len(out)} 行／{out['信号日'].nunique()} 个信号日")
+    return out
+
+
 def main() -> None:
     log("开始当前事件回放")
     current, bars = backtest.build_events()
     current = current.copy()
     current["_event_id"] = [f"cur_{i}" for i in current.index]
     log(f"当前事件 {len(current)}，bars {len(bars)}")
-    n4 = build_n4_events(bars, pool_mod.load_universe(backtest.get_engine())
-                         .set_index("vt_symbol")["name"].to_dict())
+    name_map = pool_mod.load_universe(backtest.get_engine()).set_index("vt_symbol")["name"].to_dict()
+    high = build_high_events(bars, name_map)
+    n4 = high[high["N"] == 4].copy()
 
     done = current[~current["未完"]].copy()
     dyn_trades = backtest._dyn_trades(done)
@@ -224,26 +318,30 @@ def main() -> None:
     entered, decisions = execution.first_touch_replay(candidates, touch_map, exact_touch_map)
     candidates["执行状态"] = [decisions.get(i) for i in candidates.index]
     candidates["实际成交"] = candidates.index.isin(entered.index)
-    assert len(entered) == 220, len(entered)
+    assert len(entered) == 217, len(entered)
+    assert abs(entered["E3%"].sum() - 2583.89) < 0.01
     log(f"统一账本复核 {len(entered)} 笔，候选 {len(candidates)}")
 
-    all_events = pd.concat([current, n4], ignore_index=True, sort=False)
-    name_map = pool_mod.load_universe(backtest.get_engine()).set_index("vt_symbol")["name"].to_dict()
+    all_events = pd.concat([current, high], ignore_index=True, sort=False)
     pairs = build_pairs(bars, all_events, name_map)
+    ladder = build_ladder(bars, all_events, name_map)
     touch = pd.DataFrame([{"代码": code, "买入日": day.isoformat(), "首触": value}
                           for (code, day), value in touch_map.items()])
     exact = pd.DataFrame([{"代码": code, "买入日": day.isoformat(), "秒级首触": value}
                           for (code, day), value in exact_touch_map.items()])
     meta = {
         "rules_version": contracts.HPR_RULES_VERSION,
-        "current_events": len(current), "n4_events": len(n4),
+        "current_events": len(current), "high_events": len(high), "n4_events": len(n4),
         "entered": len(entered), "candidate_n": len(candidates),
+        "entered_e3_sum": round(float(entered["E3%"].sum()), 2),
+        "ladder_rows": len(ladder), "ladder_days": int(ladder["信号日"].nunique()),
         "bars_through": str(pd.Timestamp(bars["trade_date"].max()).date()),
         "month_states": states,
     }
     with zipfile.ZipFile(sys.stdout.buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for filename, frame in [("current_events.csv", current), ("n4_events.csv", n4),
-                                ("current_candidates.csv", candidates), ("pairs.csv", pairs),
+        for filename, frame in [("current_events.csv", current), ("high_events.csv", high),
+                                ("n4_events.csv", n4), ("current_candidates.csv", candidates),
+                                ("pairs.csv", pairs), ("ladder.csv", ladder),
                                 ("touch.csv", touch), ("exact_touch.csv", exact)]:
             buf = io.StringIO()
             frame.to_csv(buf, index=False)
@@ -253,4 +351,5 @@ def main() -> None:
                                       ensure_ascii=False))
 
 
-main()
+if __name__ == "__main__":
+    main()

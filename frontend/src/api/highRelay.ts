@@ -1,18 +1,19 @@
 import { apiClient } from "./client";
 
-// ── 高位接力打板(二接三/三接四)产品线 API 契约 ──
+// ── 高位接力打板(二接三/三接四/高位奇兵)产品线 API 契约 ──
 // 策略口径以后端 high_relay/contracts.py 与 /rules 契约为唯一事实源。
-// 买点 = 昨日恰好2/3连板,链区间(前几板开盘%+换手窗)命中且今天开盘在口诀窗内,
-// 触涨停价即打(低吸类低开直接买);开盘≥9.5%顶格不命中(正常开盘口径)。
-// 池 = 昨日2/3连板全量(雷达);强市八条+弱市K系按月切组,通用组=K5+B1·转温+奇兵。
+// 买点 = 各口诀链区间与今开窗命中后,盘中触涨停价才买(没有低开直买);
+// 今开≥9.5%顶格不命中(正常开盘口径)。
+// 池 = 昨日2/3连板及高位奇兵梯队(雷达);强市八条+弱市K系按月切组,通用组=K5+B1·转温+奇兵S1/S3。
 
 export type HprPoint =
   | "A1" | "A2" | "B1" | "B2" | "C1"
   | "A3" | "B3" | "C2" | "C3" | "—";   // v6.0:A=阳/B=阴/C=中性(字母跨板位统一,E退休);v6.11:C3一字换手拆自C2
 export type HprWeakPoint = "K2" | "K4" | "K5" | "K9" | "K3" | "K10";   // 弱市组(v7.0;v7.7 K7退役;v7.30 K10新增)
-export type HprSpecialPoint = "S1";   // 通用组·奇兵:跨行情常开,不参加月组投票
+export type HprSpecialPoint = "S1" | "S3";   // 通用组·奇兵:S1双三换手/S3三高低换手,跨行情常开,不参加月组投票
 export type HprAnyPoint = HprPoint | HprWeakPoint | HprSpecialPoint;
-export type HprGroup4 = "二接三阴" | "二接三阳" | "三接四阴" | "三接四阳";
+/** 常规为二接三/三接四阴阳组;高位奇兵也可使用数字组名 */
+export type HprGroup4 = string;
 export type HprDynGroup = "weak" | "strong" | "both";
 
 export type HprStatus =
@@ -97,6 +98,8 @@ export interface HprLiveEntry {
     | "weak_open_auction" | "intraday_break"
     | null;
   ret_pct: number | null;
+  /** S3 奇兵·三高低换手:T-1恰好3只三板及以上,选一板换手最低者 */
+  triple_candidate?: boolean;
   /** S1 奇兵·双三换手:恰好两只三板时的己方/对手一板换手与0~4窗 */
   pair_candidate?: boolean;
   pair_gate?: "today_0_4" | null;
@@ -380,7 +383,7 @@ export interface HprRulesPayload {
   dyn_group_window: number;                   // 动态组滚动窗宽月数(v7.15=9,机制区算法说明用)
   dyn_always_on: string[];                    // 通用组常开清单(K5+B1·转温+奇兵)
   common_cheat_rows: HprCheatRow[];           // 通用组普通常开口诀
-  special_cheat_rows?: HprCheatRow[];          // 通用组·奇兵(首条S1 奇兵·双三换手)
+  special_cheat_rows?: HprCheatRow[];          // 通用组·奇兵(S1 双三换手/S3 三高低换手)
   falsified_rules: string[];
   risk_notes: string[];
   ths_pool_conditions: Record<string, string>;

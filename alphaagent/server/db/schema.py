@@ -1260,7 +1260,7 @@ hpr_pool_entries = Table(
     Column("prior_gap", Integer, nullable=True),         # 断板天数(前板~本波首板间隔)
     Column("prev_wave60", Integer, nullable=True),       # 前波60日最高板
     Column("prev_wave120", Integer, nullable=True),      # 前波120日最高板
-    Column("chain", String(40), nullable=True),          # 板型链(如 实体→下影→下影)
+    Column("chain", String(160), nullable=True),         # 板型链;S3不限制高位板数,长链需完整保存
     Column("b1_type", String(8), nullable=True),         # 首板板型 一字/实体/下影
     Column("b2_type", String(8), nullable=True),
     Column("b3_type", String(8), nullable=True),
@@ -1290,6 +1290,8 @@ hpr_pool_entries = Table(
     Column("pair_other_vt_symbol", String(32), nullable=True),
     Column("pair_other_b1_turn", Float, nullable=True),
     Column("pair_b1_turn", Float, nullable=True),
+    # 通用组·奇兵 S3:三高位低一板换手入选标,二板均开在9:25由完整二板池计算。
+    Column("triple_candidate", Boolean, nullable=False, server_default="false"),
     Column("rules_version", String(80), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
@@ -1775,6 +1777,9 @@ def _apply_compatible_schema_patches(engine) -> None:
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_other_vt_symbol VARCHAR(32)",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_other_b1_turn FLOAT",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pair_b1_turn FLOAT",
+        # v7.42 S3 三高位低一板换手候选;二板均开由盘中/EOD按同一池计算。
+        "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS triple_candidate BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE hpr_pool_entries ALTER COLUMN chain TYPE VARCHAR(160)",
         # 实时候选重算(2026-10-14):补齐 A2透支/B2·B3姿态/C2锚点 四条判定腿的输入快照
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS pre10_pct FLOAT",
         "ALTER TABLE hpr_pool_entries ADD COLUMN IF NOT EXISTS b1_f_turn_ratio FLOAT",

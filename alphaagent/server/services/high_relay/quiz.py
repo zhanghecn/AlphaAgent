@@ -62,6 +62,9 @@ def build_questions(E: pd.DataFrame, bars: pd.DataFrame,
     """
     # 顶格(今开≥9.5)剔除:一字开盘买不到,出题让选「买/不买」是废题(主人拍板)
     done = E[~E["未完"] & (E["买入开盘%"] < contracts.TODAY_CAP)].copy()
+    # S3 补建的四板及以上事件只进统一奇兵账本；题库仍沿用原二/三接范围，
+    # 奇兵首触竞争不在这里改答案，避免把高位新增事件误送进原 miss 讲解器。
+    done = done[done["N"].isin([2, 3])]
     # v7.3 逐月组状态(该买=当月启用组命中,无未来函数):物化结果由调用方注入;
     # 缺省/空=双开兜底(dyn_state_at 对未知月返回 both)
     month_states = dyn_states or {}

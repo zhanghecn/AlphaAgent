@@ -70,6 +70,7 @@ const POINT_BADGES: Record<string, { label: string; full: string; className: str
   K3: { label: "K3", full: "K3 双低温开贴顶(弱市组)", className: "bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/40" },
   K10: { label: "K10", full: "K10 低价一字锁仓(弱市组)", className: "bg-violet-500/15 text-violet-500 ring-1 ring-violet-500/40" },
   S1: { label: "S1", full: "S1 奇兵·双三换手(两只三板选一板换手更高者,今开0~4触板买)", className: "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/40" },
+  S3: { label: "S3", full: "S3 奇兵·三高低换手(T-1恰好3只三板及以上选一板换手最低者,今开3~4.5且高于二板平均今开,触板买)", className: "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/40" },
 };
 
 const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3"] as const;
@@ -121,7 +122,7 @@ export function HprLiveView({
   const playbook = rulesQuery.data?.intraday_playbook ?? [];
   const byPoint = payload.counts.by_point ?? {};
   const byWeakPoint = payload.counts.by_weak_point ?? {};
-  const specialCount = payload.counts.by_special_point?.S1 ?? 0;
+  const specialCount = payload.counts.by_special_point ?? {};
   const byStatus = payload.counts.by_status ?? {};
   const holdings = payload.holdings ?? [];
   const dyn = payload.dyn_group;
@@ -154,7 +155,11 @@ export function HprLiveView({
             </span>
           ) : null}
           <span className="font-semibold text-rise">出手 {payload.counts.active ?? payload.counts.actionable ?? 0}</span>
-          {specialCount > 0 ? <span className="text-emerald-500">S1 {specialCount}</span> : null}
+          {(["S1", "S3"] as const).map((point) => (
+            (specialCount[point] ?? 0) > 0
+              ? <span key={point} className="text-emerald-500">{point} {specialCount[point]}</span>
+              : null
+          ))}
           <span className="text-rise">已买入 {byStatus.entered ?? 0}</span>
           <span className="text-rise">持有 {byStatus.holding ?? 0}</span>
           <span>已了结 {byStatus.closed ?? 0}</span>
@@ -386,6 +391,9 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
     ...(entry.candidates ?? []).map((c) => ({ c, weak: false })),
     ...(entry.weak_candidates ?? []).map((c) => ({ c, weak: true })),
   ];
+  const tripleTitle = entry.triple_candidate
+    ? " · 三高位一板换手最低,今开3~4.5且高于二板均开"
+    : "";
   if (rows.length === 0) {
     const badge = POINT_BADGES[entry.point] ?? null;
     if (!badge) return <span className="text-muted-foreground/60">—</span>;
@@ -395,7 +403,7 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
     return (
       <span
         className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", badge.className)}
-        title={`${badge.full}${pairTitle}`}
+        title={`${badge.full}${pairTitle}${tripleTitle}`}
       >
         {badge.label}
       </span>
@@ -420,7 +428,7 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
             )}
             title={`${c.no} ${c.name}${c.sub ? `·${c.sub}` : ""} · 今天开${fmtWindow(c.today)} · ${
               c.buy === "低吸" ? "开盘直接买(低吸)" : "盘中触涨停价打"
-            }${weak && !groupOn ? "(弱市组未启用,只看不做)" : ""}`}
+            }${c.no === "S3" ? tripleTitle : ""}${weak && !groupOn ? "(弱市组未启用,只看不做)" : ""}`}
           >
             {c.no}
             {c.sub ? `·${c.sub}` : ""} {fmtWindow(c.today)}

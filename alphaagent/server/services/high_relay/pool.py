@@ -1,7 +1,7 @@
 """高位接力打板池计算:T-1 收盘后给次日 2/3 连板票打链式方案候选标。
 
 口径 = contracts.SCHEMES / WEAK_SCHEMES(当前版本,唯一事实源):
-- 池 = 昨日恰好 2/3 连板的主板非ST票(全量,雷达);地基日=首板前一天,阴阳分组
+- 池 = 昨日恰好 2/3 连板的主板非ST票(原口诀全量雷达)，另加 S3 选中的四板及以上高位票;地基日=首板前一天,阴阳分组
 - 候选 = 链档条件(一板×二板[×三板]的开盘档)+换手窗;今天开窗由竞价定型后复核,
   ≥9.5顶格不命中;多分支口诀(捡尸/便捷一字系档)共享编号,顺序判定
 - 回避 = v3.0 旧两条(半温不火/追高透支)已废止为观察注记,见 contracts.AVOID_OBSERVE
@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
-from alphaagent.server.services.high_relay import contracts, pair_rule
+from alphaagent.server.services.high_relay import contracts, ladder_rule, pair_rule
 
 _LOOKBACK_CAL_DAYS = 300  # ≈200 个交易日,覆盖 前波120(120)+h60(60)+ma30(30)+余量
 
@@ -732,13 +732,16 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
     bars = bars[bars["vt_symbol"].isin(set(universe["vt_symbol"]))].copy()
     bars = derive_daily(bars)
     pair_leaders = pair_rule.board3_pair_leaders(bars)
+    triple_leaders = ladder_rule.high3_low_turnover(bars)
+    triple = triple_leaders.get(pd.Timestamp(data_date))
     stats["eligible_universe"] = int(len(universe))
 
     mkt_prev = bars.loc[bars["trade_date"] == pd.Timestamp(data_date), "is_lim"].sum()
     stats["mkt_lim_tm1"] = int(mkt_prev)
 
+    triple_code = str(triple["vt_symbol"]) if triple else None
     last = bars[(bars["trade_date"] == pd.Timestamp(data_date))
-                & (bars["streak"].isin([2, 3]))]
+                & (bars["streak"].isin([2, 3]) | bars["vt_symbol"].eq(triple_code))]
     stats["pool_raw"] = int(len(last))
 
     ctx = make_ctx(bars)
@@ -751,7 +754,8 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
         if rec is None:
             continue
         yang = bool(rec["foundation_yang"])
-        group4 = ("二接三" if n_board == 2 else "三接四") + ("阳" if yang else "阴")
+        group4 = ((("二接三" if n_board == 2 else "三接四") if n_board in (2, 3)
+                   else f"{n_board}接{n_board + 1}") + ("阳" if yang else "阴"))
         point = tag_point(group4, rec.get("b1_open"), rec.get("b2_open"),
                           rec.get("b3_open"), b2_turn=rec.get("b2_turn"),
                           b3_turn=rec.get("b3_turn"),
@@ -766,6 +770,13 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
                              buy_price=round(float(row.close_price) * 1.10 + 1e-9, 2),
                              n_board=n_board,
                              b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
+        triple_candidate = bool(triple and triple["vt_symbol"] == str(row.vt_symbol))
+        if triple_candidate and not avoid and n_board == 3:
+            avoid = static_avoid(
+                ladder_rule.TRIPLE_POINT, group4, rec.get("b1_open"), rec.get("b2_open"),
+                rec.get("pre3_pct"),
+                buy_price=round(float(row.close_price) * 1.10 + 1e-9, 2),
+                n_board=n_board, b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
         actionable = point != "—" and not avoid
         n_actionable += int(actionable)
         # 候选=链条件已命中,今天开窗(竞价定型后对照;顶格≥9.5不命中)。
@@ -811,6 +822,14 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             wins = [(pair_rule.PAIR_OPEN_LO, pair_rule.PAIR_OPEN_HI)]
             gate = f"today_{pair_rule.PAIR_OPEN_LO:g}_{pair_rule.PAIR_OPEN_HI:g}"
             pair_action_hint = "两三板一板换手更高;今开0~4,触板非一字买"
+            actionable = not avoid
+            n_actionable += int(actionable)
+        if triple_candidate and point == "—" and weak_point == "—":
+            point = ladder_rule.TRIPLE_POINT
+            branches = []
+            wins = [(ladder_rule.TRIPLE_OPEN_LO, ladder_rule.TRIPLE_OPEN_HI)]
+            gate = f"today_{ladder_rule.TRIPLE_OPEN_LO:g}_{ladder_rule.TRIPLE_OPEN_HI:g}"
+            pair_action_hint = "三高位一板换手最低;今开3~4.5且高于二板均开,触板非一字买"
             actionable = not avoid
             n_actionable += int(actionable)
         prev_close = float(row.close_price)
@@ -869,10 +888,14 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             "pair_other_vt_symbol": pair["other_vt_symbol"] if pair_candidate and pair else None,
             "pair_other_b1_turn": pair["other_b1_turn"] if pair_candidate and pair else None,
             "pair_b1_turn": pair["b1_turn"] if pair_candidate and pair else None,
+            "triple_candidate": triple_candidate,
         })
     stats["actionable"] = n_actionable
     stats["pool_S1"] = sum(1 for e in entries if e["pair_candidate"])
     stats["act_S1"] = sum(1 for e in entries if e["point"] == pair_rule.PAIR_POINT and e["actionable"])
+    stats["pool_S3"] = sum(1 for e in entries if e["triple_candidate"])
+    stats["act_S3"] = sum(1 for e in entries
+                          if e["point"] == ladder_rule.TRIPLE_POINT and e["actionable"])
     stats["weak_pool"] = sum(1 for e in entries if e["weak_point"] != "—")
     for pk in contracts.POINT_KEYS:
         stats[f"pool_{pk}"] = sum(1 for e in entries if e["point"] == pk)

@@ -2,8 +2,9 @@
 
 口径 = 打板口诀卡八条(源自连板链组合方案 A1~D2 七方案(2026-09-25 定稿,汇总/连板链组合总结.md),v6.11 拆 C3 后八条),
 事件构建逐行对齐研究脚本 relay_research.py build_events:
-- 事件 = 昨日收盘恰好 N 连板(N=2/3),当日盘中触涨停价(最高≥涨停价)且非一字全天
-  (T字含在内);买价 = 涨停价(=昨收×1.10 四舍五入到分);样本自 2023-01 起
+- 事件 = 普通口诀昨日收盘恰好 N 连板(N=2/3);S3 另补建三高位入选的 N>=4 候选,
+  今日盘中触涨停价(最高≥涨停价)且非一字全天(T字含在内);买价 = 涨停价(=昨收×1.10 四舍五入到分);
+  样本自 2020-01 起
 - 打标 = 链式八方案(链档条件 + 今天开窗——回测里竞价已知,与研究打标完全一致;
   开盘≥9.5% 顶格一律不命中=正常开盘口径)
 - 收益主算法(E0/锚点口径) = 持有到首次不再涨停日收盘,15 个交易日兜底;
@@ -33,7 +34,7 @@ from sqlalchemy import select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import (
-    contracts, execution, pair_rule, pool as pool_mod, repository,
+    contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
@@ -69,7 +70,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
             return done[done["方案点"] != "—"]
         if key == "miss":
             # 研究对照=正常开盘(顶格≥9.5不计)未命中池,顶格票剔出
-            return done[(done["方案点"] == "—") & (done["买入开盘%"] < contracts.TODAY_CAP)]
+            return done[(done["方案点"] == "—") & done["N"].isin([2, 3])
+                        & (done["买入开盘%"] < contracts.TODAY_CAP)]
         return done[done["方案点"] == key]
 
     frames = {k: subset(k) for k in keys}
@@ -161,14 +163,23 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     take = take.where(~_avoid_mask, "")
     if "S1候选" not in done_all.columns:
         done_all["S1候选"] = False
-    pair_mask = (done_all["S1候选"].fillna(False).astype(bool) & ~_avoid_mask)
+    if "S3候选" not in done_all.columns:
+        done_all["S3候选"] = False
+    s1_hit = done_all["S1候选"].fillna(False).astype(bool)
+    s3_hit = done_all["S3候选"].fillna(False).astype(bool)
+    special_points = pd.Series("", index=done_all.index, dtype=str)
+    special_points.loc[s3_hit] = ladder_rule.TRIPLE_POINT
+    special_points.loc[s1_hit] = pair_rule.PAIR_POINT  # 同票双奇兵保留S1归属，零历史漂移
+    special_mask = special_points.ne("") & ~_avoid_mask
+    special_points = special_points.where(~_avoid_mask, "")
 
     def _candidate_frame(mask: pd.Series, points: pd.Series) -> pd.DataFrame:
         frame = done_all[mask].copy()
-        frame["方案点"] = points[mask].where(points[mask] != "", pair_rule.PAIR_POINT)
+        frame["方案点"] = points[mask]
         return frame
 
-    combined_candidates = _candidate_frame((take != "") | pair_mask, take)
+    combined_points = take.where(take != "", special_points)
+    combined_candidates = _candidate_frame((take != "") | special_mask, combined_points)
     executed, decisions = execution.first_touch_replay(combined_candidates, touch_map, exact_touch_map)
     base_candidates = _candidate_frame(take != "", take)
     base, _ = execution.first_touch_replay(base_candidates, touch_map, exact_touch_map)
@@ -189,14 +200,17 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     original_hits["_执行状态"] = [
         decisions.get(idx) if take.loc[idx] else None for idx in original_hits.index
     ]
-    pair_hits = done_all[done_all["S1候选"].fillna(False).astype(bool)].copy()
-    pair_hits["方案点"] = pair_rule.PAIR_POINT
-    pair_hits["方案子项"] = ""
-    pair_hits["弱口诀"] = "—"
-    pair_hits["弱子项"] = ""
-    pair_hits["_执行状态"] = [decisions.get(idx) for idx in pair_hits.index]
+    special_hit_frames = []
+    for point, hit_mask in ((pair_rule.PAIR_POINT, s1_hit), (ladder_rule.TRIPLE_POINT, s3_hit)):
+        special = done_all[hit_mask].copy()
+        special["方案点"] = point
+        special["方案子项"] = ""
+        special["弱口诀"] = "—"
+        special["弱子项"] = ""
+        special["_执行状态"] = [decisions.get(idx) for idx in special.index]
+        special_hit_frames.append(special)
     hit_frames = []
-    for frame in (original_hits, pair_hits):
+    for frame in (original_hits, *special_hit_frames):
         frame["_实际口诀"] = [actual_by_event.get(idx) for idx in frame.index]
         frame["同票持仓重叠"] = [status in skip_states for status in frame["_执行状态"]]
         hit_frames.append(frame)
@@ -208,7 +222,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     weak_all = done_all["弱口诀"].fillna("—").astype(str)
     open_points = weak_all.where(weak_all != "—", done_all["方案点"].astype(str))
     open_points = open_points.where(open_points != "—", "").where(~_avoid_mask, "")
-    open_candidates = _candidate_frame((open_points != "") | pair_mask, open_points)
+    open_combined_points = open_points.where(open_points != "", special_points)
+    open_candidates = _candidate_frame((open_points != "") | special_mask, open_combined_points)
     open_combined, _ = execution.first_touch_replay(open_candidates, touch_map, exact_touch_map)
     summary["dyn_open_all"] = _stats(open_combined)
     payload["dyn_sim_yearly"] = _yearly(executed)
@@ -390,6 +405,18 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
     bars = bars[bars["vt_symbol"].isin(set(universe["vt_symbol"]))].copy()
     bars = pool_mod.derive_daily(bars)
     pair_leaders = pair_rule.board3_pair_leaders(bars)
+    triple_candidates = ladder_rule.triple_candidates(bars, start=EVENTS_START)
+    # S3 只为盘前入选的高位票补建四板及以上事件，不把全量高位雷达混进原锚点。
+    triple_event_mask = np.zeros(len(bars), dtype=bool)
+    day_positions = bars.groupby("trade_date", sort=False).indices
+    for code, day in triple_candidates:
+        positions = day_positions.get(day)
+        if positions is None:
+            continue
+        codes = bars["vt_symbol"].iloc[positions].to_numpy()
+        matched = positions[codes == code]
+        if len(matched):
+            triple_event_mask[int(matched[0])] = True
     g = bars.groupby("sid", sort=False)
     for k in range(1, MAX_K + 1):
         bars[f"n{k}_close"] = g["close_price"].shift(-k)
@@ -402,8 +429,9 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
 
     # 事件 = 昨日恰好 2/3 连板 × 当日触板 × 非一字全天(研究 ev_mask 口径);
     # v7.1 起回放 2020-01(题库弱市组段),报告主统计在 assemble_report 过滤回 2023+
-    ev_mask = (bars["streak_prev"].isin([2, 3]) & bars["touch"]
-               & (bars["trade_date"] >= EVENTS_START) & (~bars["one_word"]))
+    # 原事件=昨日2/3连板；S3 额外只补入已通过梯队与竞价门的四板及以上候选。
+    ev_mask = ((bars["streak_prev"].isin([2, 3]) | triple_event_mask)
+               & bars["touch"] & (bars["trade_date"] >= EVENTS_START) & (~bars["one_word"]))
     ev = bars[ev_mask]
     ctx = pool_mod.make_ctx(bars)
 
@@ -415,15 +443,19 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         i = int(i)
         i_last = i - 1
         n_board = int(bars["streak"].iat[i_last])
-        if n_board not in (2, 3):
+        if n_board not in (2, 3) and not triple_event_mask[i]:
             continue
         rec = pool_mod.static_fields(ctx, i_last, n_board)
         if rec is None:
             continue
         yang = bool(rec["foundation_yang"])
-        group4 = ("二接三" if n_board == 2 else "三接四") + ("阳" if yang else "阴")
+        group4 = ((("二接三" if n_board == 2 else "三接四") if n_board in (2, 3)
+                   else f"{n_board}接{n_board + 1}") + ("阳" if yang else "阴"))
         buy_open = round((float(cols["open_price"][i])
                           / float(cols["prev_close"][i]) - 1) * 100, 2)
+        code = str(bars["vt_symbol"].iat[i])
+        td = pd.Timestamp(cols["trade_date"][i])
+        triple = triple_candidates.get((code, td))
         scheme = pool_mod.tag_scheme(
             group4, rec.get("b1_open"), rec.get("b2_open"),
             rec.get("b3_open"), auction_pct=buy_open, b2_turn=rec.get("b2_turn"),
@@ -450,8 +482,13 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
                                       buy_price=buy, n_board=n_board,
                                       b2_turn=rec.get("b2_turn"),
                                       b3_turn=rec.get("b3_turn"))
+        if triple is not None and not avoid and n_board == 3:
+            avoid = pool_mod.static_avoid(
+                ladder_rule.TRIPLE_POINT, group4, rec.get("b1_open"), rec.get("b2_open"),
+                rec.get("pre3_pct"), buy_price=buy, n_board=n_board,
+                b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
         pair = pair_leaders.get(pd.Timestamp(cols["trade_date"][i_last])) if n_board == 3 else None
-        d1_candidate = bool(pair and pair["vt_symbol"] == str(bars["vt_symbol"].iat[i])
+        d1_candidate = bool(pair and pair["vt_symbol"] == code
                             and pair_rule.pair_open_ok(buy_open))
         sealed = bool(cols["is_lim"][i])
         n1c = bars["n1_close"].iat[i]
@@ -503,10 +540,11 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             e3_exit_date = pd.Timestamp(bars["trade_date"].iat[e3_date]).date().isoformat()
         rows.append({
             "_bar_i": i,  # 决策日在 bars 中的行号(答题题库切K线窗口用;报告不读)
-            "代码": str(bars["vt_symbol"].iat[i]),
-            "名称": str(name_map.get(bars["vt_symbol"].iat[i]) or ""),
-            "买入日": pd.Timestamp(cols["trade_date"][i]),
-            "组": "二接三" if n_board == 2 else "三接四",
+            "代码": code,
+            "名称": str(name_map.get(code) or ""),
+            "买入日": td,
+            "组": ("二接三" if n_board == 2 else "三接四" if n_board == 3
+                   else f"{n_board}接{n_board + 1}"),
             "四组": group4,
             "N": n_board,
             "阴阳": "阳" if yang else "阴",
@@ -559,6 +597,9 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             "S1候选": d1_candidate,
             "S1一板换手": pair["b1_turn"] if d1_candidate and pair else None,
             "S1对手一板换手": pair["other_b1_turn"] if d1_candidate and pair else None,
+            "S3候选": triple is not None,
+            "S3一板换手": triple["b1_turn"] if triple else None,
+            "S3二板均开": round(float(triple["two_open_mean"]), 4) if triple else None,
         })
     E = pd.DataFrame(rows)
     if E.empty:
@@ -744,12 +785,19 @@ def _case_gates(done: pd.DataFrame) -> list[dict[str, object]]:
         expect = str(case["expect"])
         body = expect.split("_", 1)[1] if "_" in expect else ""
         point, _, sub_expect = body.partition("@")
-        col = "弱口诀" if point in contracts.WEAK_POINT_KEYS else "方案点"
-        subcol = "弱子项" if col == "弱口诀" else "方案子项"
-        subs = (sub_df[subcol] if subcol in sub_df.columns
-                else pd.Series([""] * len(sub_df), index=sub_df.index))
-        pairs = {(str(p), str(s or ""))
-                 for p, s in zip(sub_df[col], subs) if pd.notna(p)}
+        if point in contracts.QIBING_POINT_KEYS:
+            pairs = set()
+            for special_point in contracts.QIBING_POINT_KEYS:
+                flag = f"{special_point}候选"
+                if flag in sub_df.columns and sub_df[flag].fillna(False).astype(bool).any():
+                    pairs.add((special_point, ""))
+        else:
+            col = "弱口诀" if point in contracts.WEAK_POINT_KEYS else "方案点"
+            subcol = "弱子项" if col == "弱口诀" else "方案子项"
+            subs = (sub_df[subcol] if subcol in sub_df.columns
+                    else pd.Series([""] * len(sub_df), index=sub_df.index))
+            pairs = {(str(p), str(s or ""))
+                     for p, s in zip(sub_df[col], subs) if pd.notna(p)}
         actual = sorted({p for p, _ in pairs})
         actual_subs = sorted({s for _, s in pairs if s})
         if expect == "out_any":
@@ -780,7 +828,8 @@ def _avoid_stats(done: pd.DataFrame) -> dict[str, object]:
 
 
 def _radar_stats(done: pd.DataFrame) -> dict[str, object]:
-    """事件全量(触板买入口径) vs 方案点命中笔数。"""
+    """原二/三接雷达；S3 补建的四板以上事件只进奇兵账本，不污染原锚点。"""
+    done = done[done["N"].isin([2, 3])]
     out: dict[str, object] = {"all": {"trigger_n": int(len(done)),
                                       "hit_n": int((done["方案点"] != "—").sum())}}
     for g4 in contracts.GROUP4_KEYS:

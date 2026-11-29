@@ -32,7 +32,7 @@ from sqlalchemy import select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
 from alphaagent.server.services.high_relay import (
-    contracts, execution, live_scan, pair_rule, pool as pool_mod, repository,
+    contracts, execution, ladder_rule, live_scan, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
 
@@ -186,12 +186,12 @@ def _backfill_missing_pool_signals(data_date: date) -> int:
         special = pair_candidate and not original_ok
         if special:
             strong_ok, weak_ok = True, False
-            scan_entry = {**entry, "auction_gate": "today_0_4"}
+            scan_entry = acc["scan_entry"]
         else:
             strong_ok = bool(acc["strong_ok"])
             weak_ok = bool(acc["weak_ok"])
             scan_entry = acc["scan_entry"]
-        point = pair_rule.PAIR_POINT if special else (
+        point = str(acc["special_point"]) if special else (
             str(entry["weak_point"]) if weak_ok else str(entry.get("point") or "—"))
         level = "A" if special or weak_ok else str(entry.get("level") or "—")
         patch: dict[str, object] = {
@@ -216,7 +216,7 @@ def _backfill_missing_pool_signals(data_date: date) -> int:
             "change_pct": round((close_price / prev_close - 1) * 100, 3),
         })
         if special:
-            if not pair_rule.pair_open_ok(open_pct):
+            if not bool(acc["special_ok"]):
                 patch["status"] = "skipped_auction"
         else:
             terminal = live_scan._first_jump_status(
@@ -396,7 +396,7 @@ def _finalize_exits(data_date: date) -> dict[str, int]:
         # E3 卖出纪律 = exit_rules.e3_exit(与回测共用同一实现,不再各写一份):
         # 买入日次日起每天只看尾盘——涨停继续拿/封死跌停卖不出顺延次日尾盘/其余收盘卖;
         # 8 板以上偏弱开竞价卖、6 板以上非深开盘中破昨收 -8% 立马卖(按日线最低价复算)
-        n_board = 3 if str(sig.get("group4") or "").startswith("三接四") else 2
+        n_board = contracts.group4_n_board(sig.get("group4"))
         days = [ExitDay(open=float(r.open_price), low=float(r.low_price),
                         close=float(r.close_price), prev_close=float(r.prev_close),
                         limit_up=bool(r.is_lim), limit_down=bool(r.is_dnlim),

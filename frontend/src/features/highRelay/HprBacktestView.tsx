@@ -46,9 +46,10 @@ const WEAK_POINT_SHORT: Record<string, string> = {
   K10: "K10 低价一字锁仓",
 };
 
-const QIBING_POINTS = ["S1"] as const;
+const QIBING_POINTS = ["S1", "S3"] as const;
 const QIBING_POINT_SHORT: Record<string, string> = {
   S1: "S1 奇兵·双三换手",
+  S3: "S3 奇兵·三高低换手",
 };
 
 export function HprBacktestView({

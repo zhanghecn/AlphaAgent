@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from alphaagent.server.services.high_relay import (
     backtest as backtest_mod,
     contracts,
+    ladder_rule,
     pair_rule,
     pool as pool_mod,
     quiz as quiz_mod,
@@ -72,7 +73,7 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
     grp = str(dyn["group"])
     active_count = 0
     for e in entries:
-        if str(e.get("point")) == pair_rule.PAIR_POINT:
+        if str(e.get("point")) in contracts.QIBING_POINT_KEYS:
             e["active"] = False
             continue
         strong_hit = bool(e.get("actionable"))
@@ -89,8 +90,7 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
             e["paused_label"] = "强市组未启用"
         elif not e["active"] and weak_hit:
             e["paused_label"] = "弱市组未启用"
-    # v7.39 所有口诀只负责候选;不同股票谁先触板由统一执行器决定。
-    # 同票原口诀与S1都合格时只为归属保留原编号,不再全池压制S1。
+    # 同票原口诀与S1/S3都合格时只为归属保留原编号,不预设跨票优先级。
     for e in entries:
         if e.get("pair_candidate") and not e.get("active") and not e.get("avoid_static"):
             auction = e.get("auction_pct")
@@ -101,6 +101,21 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
                 e["paused_label"] = None
             else:
                 e["paused_label"] = "今开不在0~4"
+        if e.get("triple_candidate") and not e.get("active") and not e.get("avoid_static"):
+            auction = e.get("auction_pct")
+            status = str(e.get("status") or "watching")
+            # 二板均开在盘中/EOD共用门里计算；页面读回时已定版的信号结果，
+            # 不用不完整的候选信号列表重算全二板分母。盘前无竞价则显示待复核。
+            passed = auction is None or (
+                str(e.get("point")) == ladder_rule.TRIPLE_POINT
+                and status not in ("skipped_auction", "skipped_gap"))
+            if passed:
+                e["active"] = True
+                e["point"] = ladder_rule.TRIPLE_POINT
+                e["level"] = "A"
+                e["paused_label"] = None
+            else:
+                e["paused_label"] = "今开不在3~4.5或未强过二板均开"
         active_count += int(bool(e.get("active")))
 
     status_counts: dict[str, int] = {}
@@ -144,7 +159,10 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
             "by_group": group_counts,
             "by_point": point_counts,
             "by_weak_point": weak_point_counts,
-            "by_special_point": {pair_rule.PAIR_POINT: sum(1 for e in pool if e.get("pair_candidate"))},
+            "by_special_point": {
+                pair_rule.PAIR_POINT: sum(1 for e in pool if e.get("pair_candidate")),
+                ladder_rule.TRIPLE_POINT: sum(1 for e in pool if e.get("triple_candidate")),
+            },
             "by_status": status_counts,
         },
         "mkt_lim_tm1": mkt_lim_tm1,
@@ -253,6 +271,7 @@ def _live_row(entry: dict[str, object] | None,
             "pair_other_vt_symbol": entry.get("pair_other_vt_symbol"),
             "pair_other_b1_turn": entry.get("pair_other_b1_turn"),
             "pair_b1_turn": entry.get("pair_b1_turn"),
+            "triple_candidate": bool(entry.get("triple_candidate")),
         })
     if sig:
         row.update({

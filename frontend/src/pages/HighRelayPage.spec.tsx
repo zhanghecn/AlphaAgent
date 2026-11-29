@@ -283,6 +283,41 @@ describe("HprLiveView", () => {
     expect(html).toContain("出手 1");                    // active 口径(未启用组不计出手)
   });
 
+  it("renders S3 counts and the triple-high candidate condition", () => {
+    const entry = {
+      ...LIVE_PAYLOAD.entries[0],
+      vt_symbol: "600000.SSE",
+      name: "三高位样本",
+      group4: "3",
+      n_board: 4,
+      point: "S3" as const,
+      candidates: [],
+      triple_candidate: true,
+      auction_pct: 3.8,
+    };
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprLiveView
+          payload={{
+            ...LIVE_PAYLOAD,
+            counts: {
+              ...LIVE_PAYLOAD.counts,
+              by_special_point: { S1: 1, S3: 2 },
+            },
+            entries: [entry],
+          }}
+          availableDates={[]}
+          selectedDate={null}
+          onDateChange={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain("S1 1");
+    expect(html).toContain("S3 2");
+    expect(html).toContain("S3 奇兵·三高低换手");
+    expect(html).toContain("三高位一板换手最低,今开3~4.5且高于二板均开");
+  });
+
   it("shows intraday sell alerts for open holdings (v7.36 两条提前跑)", () => {
     const html = renderToStaticMarkup(
       withProviders(
@@ -1109,11 +1144,13 @@ describe("HprKoujueTradesPanel 口诀历史票", () => {
     ).toBe("off");
   });
 
-  it("S1 原口诀让位不归入月组未启用", () => {
+  it("S1/S3 奇兵原口诀让位不归入月组未启用", () => {
     expect(koujueTradeMode({ ...KOUJUE_TRADES[1], p: "S1", tk: false, tp: "B1" }, []))
       .toBe("shared");
     expect(koujueTradeMode({ ...KOUJUE_TRADES[1], p: "S1", tk: false, tp: null }, []))
       .toBe("off");
+    expect(koujueTradeMode({ ...KOUJUE_TRADES[1], p: "S3", tk: false, tp: "B1" }, []))
+      .toBe("shared");
   });
 
   it("筛选与统计:三态筛选,持仓重叠按成交口径计入均值", () => {
@@ -1146,7 +1183,14 @@ describe("HprKoujueTradesPanel 口诀历史票", () => {
           point="C2"
           sub="四板换手"
           label="C2 四板换手"
-          data={{ status: "ok", rules_version: "hpr-v7.25", trades: KOUJUE_TRADES }}
+          data={{
+            status: "ok",
+            rules_version: "hpr-v7.25",
+            trades: [
+              ...KOUJUE_TRADES,
+              { ...KOUJUE_TRADES[1], p: "S3", s: "三高低换手", g4: "3", n: 4, name: "三高位样本" },
+            ],
+          }}
           isLoading={false}
           isError={false}
           onRetry={() => undefined}
@@ -1169,6 +1213,7 @@ describe("HprKoujueTradesPanel 口诀历史票", () => {
     expect(html).toContain("下影→实体");
     expect(html).toContain("/stocks/002.SZSE");
     expect(html).toContain("炸板次日卖");
+    expect(html).toContain("通用组·奇兵");
   });
 });
 

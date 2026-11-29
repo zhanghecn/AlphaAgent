@@ -140,7 +140,7 @@ export function HprGuideView() {
             </div>
             <p className="text-xs leading-5 text-muted-foreground">
               换手心法：普通链式口诀二接三看二板换手、三接四先看三板换手；
-              奇兵组·双三换手例外,专门比较两只票的一板换手。
+              奇兵组例外：双三换手比较两只票的一板换手，三高低换手也看一板换手，选三只高位股中最低者。
             </p>
           </div>
           <div className="rounded-md bg-primary/5 px-3 py-2">
@@ -155,7 +155,7 @@ export function HprGuideView() {
       {/* 速查表:13 条总表(组标题行分区),成绩=物化成交口径 */}
       <section className="rounded-lg border p-4" aria-label="口诀速查表">
         <div className="mb-1 text-sm font-semibold">
-          口诀速查表 · 原 13 条 + 奇兵 1 条
+          口诀速查表 · 原 13 条 + 奇兵 2 条
           <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">成绩＝成交口径·全时段</span>
         </div>
         <div className="mb-2 text-xs text-muted-foreground">

@@ -125,6 +125,7 @@ def save_pool(exec_date: date, entries: list[Mapping[str, object]], rules_versio
                     pair_other_vt_symbol=e.get("pair_other_vt_symbol"),
                     pair_other_b1_turn=e.get("pair_other_b1_turn"),
                     pair_b1_turn=e.get("pair_b1_turn"),
+                    triple_candidate=bool(e.get("triple_candidate")),
                     mkt_lim_tm1=e.get("mkt_lim_tm1"),
                     rules_version=rules_version,
                     updated_at=now,

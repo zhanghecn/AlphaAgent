@@ -18,7 +18,7 @@ const EXIT_REASON_LABELS: Record<string, string> = {
 };
 
 // v7.3 交割单切动态组口径:含 K 系出手点(当月弱市组启用的成交笔,紫色系)
-const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "K2", "K4", "K5", "K9", "K3", "K10", "S1"] as const;
+const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "K2", "K4", "K5", "K9", "K3", "K10", "S1", "S3"] as const;
 
 const POINT_BADGES: Record<string, { label: string; className: string }> = {
   A1: { label: "A1", className: "bg-rise/15 text-rise" },
@@ -37,6 +37,7 @@ const POINT_BADGES: Record<string, { label: string; className: string }> = {
   K3: { label: "K3", className: "bg-violet-500/15 text-violet-500" },
   K10: { label: "K10", className: "bg-violet-500/15 text-violet-500" },
   S1: { label: "S1·奇兵", className: "bg-emerald-500/15 text-emerald-500" },
+  S3: { label: "S3·奇兵", className: "bg-emerald-500/15 text-emerald-500" },
 };
 
 /** 高位接力历史交割单:普通口诀与奇兵共用同日首触规则,支持月份/口诀/搜票筛选。 */

@@ -26,7 +26,7 @@ def test_common_scheme_candidates_respect_branch_and_auction_window():
 
 
 def test_common_scheme_labels_expose_branch_instead_of_whole_b1():
-    assert contracts.common_scheme_labels() == ["K5", "B1·转温", "S1"]
+    assert contracts.common_scheme_labels() == ["K5", "B1·转温", "S1", "S3"]
 
 
 def _b1_entry() -> dict[str, object]:
@@ -101,7 +101,7 @@ def test_rules_split_common_and_strong_rows_by_branch(monkeypatch):
     assert ("B1", "转温") in _row_keys(payload["common_cheat_rows"])
     assert ("B1", "续强") in _row_keys(payload["cheat_rows"])
     assert ("B1", "转温") not in _row_keys(payload["cheat_rows"])
-    assert payload["dyn_always_on"] == ["K5", "B1·转温", "S1"]
+    assert payload["dyn_always_on"] == ["K5", "B1·转温", "S1", "S3"]
 
 
 def test_current_koujue_splits_b1_stats_and_health_by_branch(monkeypatch):

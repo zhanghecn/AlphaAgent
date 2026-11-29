@@ -84,12 +84,13 @@ def test_qibing_is_common_but_not_a_monthly_strong_or_weak_group():
     assert pair_rule.PAIR_POINT in contracts.QIBING_POINT_KEYS
     assert contracts.is_common_scheme(pair_rule.PAIR_POINT)
     assert contracts.POINT_LABELS[pair_rule.PAIR_POINT] == "S1 奇兵·双三换手"
-    assert [r["no"] for r in contracts.SPECIAL_CHEAT_ROWS] == ["S1"]
+    assert [r["no"] for r in contracts.SPECIAL_CHEAT_ROWS] == ["S1", "S3"]
 
 
 def test_pair_fields_are_persisted_in_pool_schema_and_save(monkeypatch):
+    assert schema.hpr_pool_entries.c.chain.type.length == 160
     for field in ("pair_candidate", "pair_gate", "pair_other_vt_symbol",
-                  "pair_other_b1_turn", "pair_b1_turn"):
+                  "pair_other_b1_turn", "pair_b1_turn", "triple_candidate"):
         assert field in schema.hpr_pool_entries.c
     captured = {}
 
@@ -118,7 +119,7 @@ def test_pair_fields_are_persisted_in_pool_schema_and_save(monkeypatch):
         "vt_symbol": "000001.SZSE", "name": "测试票", "group4": "三接四阳",
         "n_board": 3, "point": "S1", "pair_candidate": True,
         "pair_gate": "today_0_4", "pair_other_vt_symbol": "000002.SZSE",
-        "pair_other_b1_turn": 3.21, "pair_b1_turn": 8.76,
+        "pair_other_b1_turn": 3.21, "pair_b1_turn": 8.76, "triple_candidate": True,
     }], contracts.HPR_RULES_VERSION)
 
     assert saved == 1
@@ -127,3 +128,44 @@ def test_pair_fields_are_persisted_in_pool_schema_and_save(monkeypatch):
     assert captured["pair_other_vt_symbol"] == "000002.SZSE"
     assert captured["pair_other_b1_turn"] == 3.21
     assert captured["pair_b1_turn"] == 8.76
+    assert captured["triple_candidate"] is True
+
+
+def _triple_access(open_a: float = 10.35, two_opens=(10.0, 10.4)):
+    selected, item = _pool_row("T", "S3", "today_3_4.5", open_a)
+    selected.update(triple_candidate=True, n_board=4, group4="4接5阳")
+    pool = [selected]
+    items = {"T": item}
+    for code, open_price in zip(("D", "E"), two_opens, strict=True):
+        entry, quote = _pool_row(code, "—", "", open_price, actionable=False)
+        entry.update(n_board=2, group4="二接三阴")
+        pool.append(entry)
+        items[code] = quote
+    return live_scan._prepare_pool_access(pool, items, "strong")
+
+
+def test_s3_live_access_uses_two_board_mean_and_window():
+    access = _triple_access()
+    assert access["T"]["special_ok"]
+    assert access["T"]["special_point"] == "S3"
+    assert access["T"]["two_open_mean"] == 2.0
+    assert not access["T"]["original_candidate"]
+    assert not _triple_access(two_opens=(10.6, 10.6))["T"]["special_ok"]
+    assert not _triple_access(open_a=10.45)["T"]["special_ok"]
+
+
+def test_s1_keeps_attribution_when_s1_and_s3_both_pass():
+    entry, item = _pool_row("T", "S3", "today_3_4.5", 10.35, pair=True)
+    entry.update(triple_candidate=True, n_board=3)
+    access = live_scan._prepare_pool_access([entry], {"T": item}, "strong")
+    # 没有二板时S3不成立；这里只验证S1不被新分支抢走。
+    assert access["T"]["special_point"] == "S1"
+    assert not access["T"]["triple_ok"]
+
+
+def test_numeric_high_group_preserves_holding_board_height():
+    assert contracts.group4_n_board("二接三阳") == 2
+    assert contracts.group4_n_board("三接四阴") == 3
+    assert contracts.group4_n_board("4接5阳") == 4
+    assert contracts.group4_n_board("11接12阴") == 11
+    assert live_scan.holding_boards({"group4": "6接7阳", "streak_h": 2}) == 8

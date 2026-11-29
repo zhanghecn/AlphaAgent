@@ -157,6 +157,74 @@ def test_backfill_two_touches_uses_shared_first_touch_rule(monkeypatch: pytest.M
     assert signals["603006.SSE"]["status"] == "skipped_later"
 
 
+def test_backfill_s3_uses_two_board_mean_and_numeric_high_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = [
+        _entry("600000.SSE", point="S3", auction_gate="today_3_4.5",
+               triple_candidate=True, n_board=4, group4="4接5阳"),
+        _entry("600001.SSE", point="—", actionable=False, auction_gate=None,
+               n_board=2, group4="二接三阴"),
+        _entry("600002.SSE", point="—", actionable=False, auction_gate=None,
+               n_board=2, group4="二接三阴"),
+    ]
+    signals: dict[str, dict[str, object]] = {}
+    monkeypatch.setattr(eod_finalize.repository, "load_pool", lambda _date: pool)
+    monkeypatch.setattr(eod_finalize.repository, "load_signal_map", lambda _date: signals)
+    monkeypatch.setattr(
+        eod_finalize.repository,
+        "upsert_signal",
+        lambda _date, vt, **fields: signals.setdefault(vt, {}).update(fields),
+    )
+    rows = [
+        {"vt_symbol": "600000.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 10.35, "high_price": 11.0, "low_price": 10.0, "close_price": 11.0},
+        {"vt_symbol": "600001.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 10.0, "high_price": 10.2, "low_price": 9.9, "close_price": 10.0},
+        {"vt_symbol": "600002.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 10.4, "high_price": 10.5, "low_price": 10.0, "close_price": 10.2},
+    ]
+    _fake_bars(monkeypatch, pd.DataFrame(rows))
+
+    created = eod_finalize._backfill_missing_pool_signals(DATA_DATE)
+
+    assert created == 1
+    assert signals["600000.SSE"]["point"] == "S3"
+    assert signals["600000.SSE"]["group4"] == "4接5阳"
+    assert signals["600000.SSE"]["status"] == "entered"
+
+
+def test_finalize_exit_passes_numeric_high_group_to_e3(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    captured = {}
+    monkeypatch.setattr(eod_finalize.repository, "load_open_entry_signals", lambda: [{
+        "trade_date": date(2026, 10, 29), "vt_symbol": "600000.SSE", "name": "高位测试",
+        "group4": "6接7阳", "point": "S3", "entry_price": 11.0, "limit_price": 11.0,
+        "prev_close": 10.0, "exit_date": None,
+    }])
+    bars = pd.DataFrame([
+        {"vt_symbol": "600000.SSE", "trade_date": pd.Timestamp("2026-10-29"),
+         "open_price": 10.5, "high_price": 11.0, "low_price": 10.4, "close_price": 11.0,
+         "prev_close": 10.0, "is_lim": True, "is_dnlim": False, "open_dnlim": False},
+        {"vt_symbol": "600000.SSE", "trade_date": pd.Timestamp(DATA_DATE),
+         "open_price": 11.5, "high_price": 12.1, "low_price": 11.2, "close_price": 12.1,
+         "prev_close": 11.0, "is_lim": True, "is_dnlim": False, "open_dnlim": False},
+    ])
+    monkeypatch.setattr(eod_finalize, "_load_bars", lambda *_args: bars)
+
+    def fake_e3(_sealed, n_board, _days, max_hold=15):
+        captured["n_board"] = n_board
+        return SimpleNamespace(unfinished=True)
+
+    monkeypatch.setattr(eod_finalize, "e3_exit", fake_e3)
+    monkeypatch.setattr(eod_finalize.repository, "upsert_signal", lambda *_args, **_kwargs: None)
+    result = eod_finalize._finalize_exits(DATA_DATE)
+
+    assert captured["n_board"] == 6
+    assert result["holding"] == 1
+
+
 def test_dyn_group_for_new_month_follows_live_latest_materialized_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -43,7 +43,7 @@ export function koujueTradeMode(
   const common =
     alwaysOn.includes(t.p) || (t.s ? alwaysOn.includes(`${t.p}·${t.s}`) : false);
   const eligible =
-    t.p === "S1" || common || (t.g === "weak" ? t.st !== "strong" : t.st !== "weak");
+    (t.p === "S1" || t.p === "S3") || common || (t.g === "weak" ? t.st !== "strong" : t.st !== "weak");
   return eligible && t.tp && t.tp !== t.p ? "shared" : "off";
 }
 
@@ -356,7 +356,7 @@ function KoujueTradeRow({
       <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">
         <div>{t.s || "—"}</div>
         <div className="text-[10px] text-muted-foreground/70">
-          {t.p === "S1" ? "通用组·奇兵" : t.g === "weak" ? "弱市组" : "强市组"}
+          {(t.p === "S1" || t.p === "S3") ? "通用组·奇兵" : t.g === "weak" ? "弱市组" : "强市组"}
         </div>
       </td>
       <td className="whitespace-nowrap px-2 py-2 text-xs">
