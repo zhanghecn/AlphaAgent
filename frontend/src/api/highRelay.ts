@@ -27,6 +27,8 @@ export interface HprSchemeCandidate {
   sub: string | null;
   name: string;
   today: [number, number];
+  /** 严格下界(如 B2 今开 -3.5 本身也排除);普通窗口为空 */
+  today_min_exclusive?: number | null;
   buy: "触板打" | "低吸";
 }
 
@@ -39,7 +41,8 @@ export interface HprLiveEntry {
   level: "A" | "B" | "—";
   actionable: boolean;
   avoid_static: string | null;
-  auction_gate: "a2_0_9.5" | "b2_4_7" | "today_0_4" | null;
+  /** 动态竞价窗;todayx 前缀表示严格下界,多个窗口用逗号分隔 */
+  auction_gate: string | null;
   /** 出手条件人话(今天开多少+怎么买;多分支链重叠票为条件表;point="—"为 null) */
   action_hint: string | null;
   /** 出手今开窗列表(全部候选分支窗;无窗为空数组) */

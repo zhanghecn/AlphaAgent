@@ -261,6 +261,30 @@ def _blocked_by_board_type(scheme: dict, key: str, board_type) -> bool:
     return blocked is not None and board_type is not None and board_type in blocked
 
 
+def scheme_auction_ok(scheme: dict, auction_pct: float) -> bool:
+    """今开是否落在分支窗;today_min_exclusive 表示下界本身也排除。"""
+    lo, hi = scheme["today"]
+    if not (lo <= auction_pct < hi):
+        return False
+    min_exclusive = scheme.get("today_min_exclusive")
+    return min_exclusive is None or auction_pct > float(min_exclusive)
+
+
+def _gate_token(scheme: dict) -> str:
+    """竞价门字符串;todayx 使用严格下界,供实时扫描原样解析。"""
+    lo, hi = scheme["today"]
+    prefix = "todayx" if scheme.get("today_min_exclusive") is not None else "today"
+    return f"{prefix}_{lo:g}_{hi:g}"
+
+
+def _scheme_window_text(scheme: dict) -> str:
+    text = _fmt_window(scheme["today"])
+    min_exclusive = scheme.get("today_min_exclusive")
+    if min_exclusive is not None:
+        text += f"(不含{float(min_exclusive):g})"
+    return text
+
+
 def tag_scheme(group4: str, b1_open, b2_open, b3_open,
                auction_pct=None, b2_turn=None, b3_turn=None,
                foundation_chg=None, pre10_pct=None,
@@ -289,7 +313,8 @@ def tag_scheme(group4: str, b1_open, b2_open, b3_open,
     (断单板贴着不动=没能量);或距锚≥cap(大超) → 不命中(连板妖顶透支);
     group4 支持 tuple:C1 冒泡转弱阴阳都打,C2 四板便捷不分阴阳(v6.0 七条);
     auction_pct = 今天开盘 %(池计算时未知传 None → 只按链条件打候选标,
-    今天开窗由盘中扫描/回测复核;≥9.5 顶格一律不命中)。"""
+    今天开窗由盘中扫描/回测复核;≥9.5 顶格一律不命中);
+    today_min_exclusive = 今开下界本身也排除(v7.41 B2:今开须>-3.5且<0)。"""
     c = contracts
     if auction_pct is not None and auction_pct >= c.TODAY_CAP:
         return None
@@ -345,10 +370,10 @@ def tag_scheme(group4: str, b1_open, b2_open, b3_open,
                 continue  # 贴断板锚不涨=没能量 / 超前期涨停锚≥5%=妖顶透支(v6.8 C2)
         if auction_pct is None:
             return s
-        lo, hi = s["today"]
         # 链区间存在包含关系(C2 链全不限/B1 含转温的二板段):
-        # 链过但今开不在窗 → 继续尝试后面的方案,不能提前返回 —
-        if lo <= auction_pct < hi:
+        # 链过但今开不在窗 → 继续尝试后面的方案,不能提前返回 —;
+        # today_min_exclusive 用于 B2 深开回避,下界 -3.5 本身也不命中(v7.41)。
+        if scheme_auction_ok(s, auction_pct):
             return s
     return None
 
@@ -590,33 +615,31 @@ def action_hint(schemes: list[dict]) -> str | None:
         return None
     if len(schemes) == 1:
         s = schemes[0]
-        return f"今天开{_fmt_window(s['today'])},盘中触涨停价打"
+        return f"今天开{_scheme_window_text(s)},盘中触涨停价打"
     parts = []
     for s in schemes:
         label = f"{s['name']}·{s['sub']}" if s.get("sub") else str(s["name"])
-        parts.append(f"开{_fmt_window(s['today'])}按{label}触板打")
+        parts.append(f"开{_scheme_window_text(s)}按{label}触板打")
     return ";".join(parts)
 
 
 def scheme_today_window(point: str, auction_pct=None):
-    """方案「今天开」窗 (lo, hi);非方案返回 None(供盘中扫描/前端展示)。
-    多分支方案(捡尸/便捷一字系档)共享编号:有今开时返回包含今开的
-    分支窗,否则返回首条分支窗。"""
-    wins = [s["today"] for s in contracts.SCHEMES if s["no"] == point]
-    if not wins:
+    """方案「今天开」窗 (lo, hi);有今开时含下界排除规则一起复核。"""
+    schemes = [s for s in contracts.SCHEMES if s["no"] == point]
+    if not schemes:
         return None
     if auction_pct is not None:
-        for w in wins:
-            if w[0] <= auction_pct < w[1]:  # type: ignore[index]
-                return w
-    return wins[0]
+        for scheme in schemes:
+            if scheme_auction_ok(scheme, auction_pct):
+                return scheme["today"]
+    return schemes[0]["today"]
 
 
 def _cand_row(s: dict) -> dict:
     """候选分支 → 下发行 {no,sub,name,today,buy}(实时候选展示,2026-10-14)。"""
     lo, hi = s["today"]
     return {"no": str(s["no"]), "sub": s.get("sub"), "name": str(s["name"]),
-            "today": [lo, hi],
+            "today": [lo, hi], "today_min_exclusive": s.get("today_min_exclusive"),
             "buy": "触板打"}
 
 
@@ -759,7 +782,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
                                  anchor_dist=rec.get("anchor_dist"), dist_ma10=rec.get("dist_ma10"),
                                  b1_f_turn_ratio=rec.get("b1_f_turn_ratio")) if point != "—" else []
         wins = [s["today"] for s in branches]
-        gate = ",".join(f"today_{w[0]:g}_{w[1]:g}" for w in wins) or None
+        gate = ",".join(_gate_token(s) for s in branches) or None
         # 弱市组候选(v7.1 动态口诀组):链级打标,当前组=weak/both 时才出手
         # (get_live/live_scan 按当前组过滤);竞价门=候选条目 today 并集
         weak_branches = match_weak_schemes(

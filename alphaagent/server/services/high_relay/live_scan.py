@@ -78,11 +78,16 @@ def run_live_scan_tick(now: datetime | None = None) -> dict[str, object]:
 
 
 def _strong_access(entry: dict[str, object], group: str) -> tuple[bool, dict[str, object]]:
-    """强市组出手资格与允许竞价窗;非强市月只放行通用分支自己的窗。"""
+    """强市组出手资格与允许竞价窗;存量池也按当前 contracts 重算窗口。"""
+    candidates = pool_mod.entry_candidates(entry)
     if group in ("strong", "both"):
-        return bool(entry.get("actionable")), entry
-    candidates = contracts.common_scheme_candidates(pool_mod.entry_candidates(entry))
-    gate = ",".join(f"today_{c['today'][0]:g}_{c['today'][1]:g}" for c in candidates)
+        if not candidates:
+            # 极旧池缺重算字段时保留存量门;字段完整的 B2 池必定重算为 todayx。
+            return bool(entry.get("actionable")), entry
+        gate = ",".join(pool_mod._gate_token(c) for c in candidates)
+        return bool(entry.get("actionable")), {**entry, "auction_gate": gate}
+    candidates = contracts.common_scheme_candidates(candidates)
+    gate = ",".join(pool_mod._gate_token(c) for c in candidates)
     return bool(entry.get("actionable") and candidates), {**entry, "auction_gate": gate}
 
 
@@ -102,11 +107,14 @@ def _first_jump_status(entry: dict[str, object], auction_pct: float,
         parts.append(str(entry["weak_gate"]))
     if parts:
         in_any = False
-        for part in ",".join(parts).split(","):   # 多窗: today_{lo}_{hi}[,...]
+        for part in ",".join(parts).split(","):   # 多窗: today[todayx]_{lo}_{hi}
             seg = part.split("_")
-            if len(seg) == 3 and seg[0] == "today":
+            if len(seg) == 3 and seg[0] in ("today", "todayx"):
                 try:
-                    if float(seg[1]) <= auction_pct < float(seg[2]):
+                    lo, hi = float(seg[1]), float(seg[2])
+                    # todayx=严格下界;B2 今开恰为 -3.5 也属于深开回避(v7.41)。
+                    lower_ok = auction_pct > lo if seg[0] == "todayx" else auction_pct >= lo
+                    if lower_ok and auction_pct < hi:
                         in_any = True
                         break
                 except ValueError:

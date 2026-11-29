@@ -286,14 +286,14 @@ def _live_row(entry: dict[str, object] | None,
 
 
 def _parse_gate(gate: object) -> list[list[float]]:
-    """auction_gate 多窗字符串(today_{lo}_{hi}[,...])解析成今开窗列表;
-    无门→空列表(多分支/链重叠票有多个候选窗,与 action_hint 条件表对应)。"""
+    """auction_gate 多窗字符串(today/todayx_{lo}_{hi})解析成今开窗列表;
+    无门→空列表;todayx 的严格下界由 action_hint 明示,实时判定在 live_scan。"""
     if not gate:
         return []
     out: list[list[float]] = []
     for part in str(gate).split(","):
         seg = part.split("_")
-        if len(seg) != 3 or seg[0] != "today":
+        if len(seg) != 3 or seg[0] not in ("today", "todayx"):
             continue
         try:
             out.append([float(seg[1]), float(seg[2])])

@@ -56,7 +56,7 @@ const POINT_BADGES: Record<string, { label: string; full: string; className: str
   A1: { label: "A1", full: "A1 双平贴零(二接三阳)", className: "bg-rise/15 text-rise ring-1 ring-rise/40" },
   A2: { label: "A2", full: "A2 一字转强(二接三阳)", className: "bg-teal-500/15 text-teal-500" },
   B1: { label: "B1", full: "B1 强开系(转温/续强,二接三阴)", className: "bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/40" },
-  B2: { label: "B2", full: "B2 捡尸(二接三阴,今开<0)", className: "bg-yellow-500/15 text-yellow-500" },
+  B2: { label: "B2", full: "B2 捡尸(二接三阴,今开>-3.5且<0)", className: "bg-yellow-500/15 text-yellow-500" },
   C1: { label: "C1", full: "C1 冒泡转弱(阴阳都打,今开<3)", className: "bg-emerald-500/15 text-emerald-500" },
   A3: { label: "A3", full: "A3 高开低吸(三接四阳,低开直接买)", className: "bg-rose-500/15 text-rose-500 ring-1 ring-rose-500/40" },
   B3: { label: "B3", full: "B3 贴零温开(三接四阴)", className: "bg-orange-500/15 text-orange-500" },
