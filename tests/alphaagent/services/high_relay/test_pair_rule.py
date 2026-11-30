@@ -5,7 +5,7 @@ from datetime import date
 import pandas as pd
 
 from alphaagent.server.db import schema
-from alphaagent.server.services.high_relay import contracts, live_scan, pair_rule, repository
+from alphaagent.server.services.high_relay import contracts, live_scan, pair_rule, repository, service
 
 
 def _bars() -> pd.DataFrame:
@@ -39,6 +39,14 @@ def test_pair_open_boundaries():
     assert pair_rule.pair_open_ok(3.99)
     assert not pair_rule.pair_open_ok(4)
     assert not pair_rule.pair_open_ok(-0.01)
+
+
+def test_s1_auction_hint_distinguishes_pending_pass_and_fail():
+    assert "当前竞价未出" in pair_rule.pair_action_hint()
+    assert "+2.34%" in pair_rule.pair_action_hint(2.34)
+    assert "在0~4" in pair_rule.pair_action_hint(0)
+    assert "不在0~4" in pair_rule.pair_action_hint(4)
+    assert "不在0~4" in pair_rule.pair_action_hint(-0.01)
 
 
 def _pool_row(code: str, point: str, gate: str, open_price: float,
@@ -75,6 +83,25 @@ def test_qibing_does_not_count_as_original_candidate():
     access = live_scan._prepare_pool_access([special], {"A": item}, "strong")
     assert not access["A"]["original_ok"]
     assert access["A"]["special_ok"]
+
+
+def test_live_readback_shows_s1_auction_explanation(monkeypatch):
+    entry, _ = _pool_row("A", "S1", "today_0_4", 10.4, pair=True)
+    entry["n_board"] = 3
+    monkeypatch.setattr(service.repository, "load_pool", lambda _day: [entry])
+    monkeypatch.setattr(service.repository, "latest_scan_run", lambda _day: None)
+    monkeypatch.setattr(service, "current_dyn_group", lambda: {"group": "strong", "asof": "2026-11"})
+    monkeypatch.setattr(service, "_live_holdings", lambda: [])
+    monkeypatch.setattr(service.repository, "load_signal_map", lambda _day: {
+        "A": {"vt_symbol": "A", "point": "S1", "status": "skipped_auction", "auction_pct": 4.0},
+    })
+    failed = service.get_live(date(2026, 11, 30))["entries"][0]
+    assert not failed["active"]
+    assert "不在0~4" in failed["action_hint"]
+    monkeypatch.setattr(service.repository, "load_signal_map", lambda _day: {})
+    pending = service.get_live(date(2026, 11, 30))["entries"][0]
+    assert pending["active"]
+    assert "当前竞价未出" in pending["action_hint"]
 
 
 def test_qibing_is_common_but_not_a_monthly_strong_or_weak_group():

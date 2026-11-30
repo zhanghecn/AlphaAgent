@@ -17,6 +17,16 @@ def pair_open_ok(open_pct: float) -> bool:
     return PAIR_OPEN_LO <= float(open_pct) < PAIR_OPEN_HI
 
 
+def pair_action_hint(auction_pct: float | None = None) -> str:
+    """S1 盘前/竞价后的人话提示；未出竞价时明确等待，不假装已复核。"""
+    if auction_pct is None:
+        return "9:25复核今开0~4;触板非一字买（当前竞价未出）"
+    value = float(auction_pct)
+    if pair_open_ok(value):
+        return f"今开{value:+.2f}%，在0~4竞价窗，等触板非一字买"
+    return f"今开{value:+.2f}%，不在0~4，不碰"
+
+
 def board3_pair_leaders(bars: pd.DataFrame) -> dict[pd.Timestamp, dict[str, object]]:
     """返回每个 T-1 的两三板换手领先者。
 

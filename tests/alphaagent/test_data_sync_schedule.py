@@ -2016,6 +2016,45 @@ def test_completed_stock_daily_session_excludes_stale_positive_quotes(monkeypatc
     assert result["excluded_non_trading_symbol_count"] == 1
 
 
+def test_completed_stock_daily_session_treats_mass_zero_turnover_as_degraded(monkeypatch):
+    target_date = date(2026, 11, 27)
+    reference_date = date(2026, 11, 26)
+    session = object()
+    stock_rows = []
+    for index in range(60):
+        stock_rows.append({
+            "symbol": f"600{index:03d}", "exchange": "SSE", "last_price": 10,
+            "turnover": 0 if index >= 9 else 1_000_000,
+            "updated_at": datetime(2026, 11, 27, 10, tzinfo=timezone.utc),
+        })
+
+    @contextmanager
+    def fake_session_scope():
+        yield session
+
+    monkeypatch.setattr(svc, "session_scope", fake_session_scope)
+    monkeypatch.setattr(svc, "completed_daily_bar_cutoff", lambda _at: target_date)
+    monkeypatch.setattr(
+        svc, "_daily_session_reference_date",
+        lambda current_session, current_target_date: reference_date,
+    )
+    monkeypatch.setattr(
+        svc, "_daily_bar_symbols_for_date",
+        lambda current_session, trade_date: (
+            {f"600{index:03d}.SSE" for index in range(60)}
+            if trade_date == reference_date
+            else {f"600{index:03d}.SSE" for index in range(9)}
+        ),
+    )
+
+    result = svc._completed_stock_daily_session_coverage(stock_rows)
+
+    assert result["status"] == "incomplete"
+    assert result["expected_symbol_count"] == 60
+    assert result["missing_symbol_count"] == 51
+    assert result["excluded_non_trading_symbol_count"] == 51
+
+
 def test_stock_daily_history_bootstrap_targets_strict_three_year_buffer():
     assert svc.STOCK_DAILY_HISTORY_TARGET_DAYS == 750
     assert svc.STOCK_DAILY_HISTORY_BOOTSTRAP_LIMIT == 800

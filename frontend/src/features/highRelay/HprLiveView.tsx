@@ -394,6 +394,9 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
   const tripleTitle = entry.triple_candidate
     ? " · 三高位一板换手最低,今开3~4.5且高于二板均开"
     : "";
+  const specialHint = (entry.point === "S1" || entry.point === "S3") && entry.action_hint
+    ? <span className="max-w-64 whitespace-normal text-[10px] leading-4 text-muted-foreground">{entry.action_hint}</span>
+    : null;
   if (rows.length === 0) {
     const badge = POINT_BADGES[entry.point] ?? null;
     if (!badge) return <span className="text-muted-foreground/60">—</span>;
@@ -401,12 +404,15 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
       ? ` · 己方一换${fmtNum(entry.pair_b1_turn)} / 对手${fmtNum(entry.pair_other_b1_turn)}`
       : "";
     return (
-      <span
-        className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", badge.className)}
-        title={`${badge.full}${pairTitle}${tripleTitle}`}
-      >
-        {badge.label}
-      </span>
+      <div className="flex flex-col items-start gap-0.5">
+        <span
+          className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", badge.className)}
+          title={`${badge.full}${pairTitle}${tripleTitle}`}
+        >
+          {badge.label}
+        </span>
+        {specialHint}
+      </div>
     );
   }
   const settled = entry.auction_pct != null;
@@ -436,6 +442,7 @@ function CandidateBadges({ entry }: { entry: HprLiveEntry }) {
           </span>
         );
       })}
+      {specialHint}
     </div>
   );
 }

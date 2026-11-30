@@ -94,6 +94,8 @@ def get_live(trade_date: date | None = None) -> dict[str, object]:
     for e in entries:
         if e.get("pair_candidate") and not e.get("active") and not e.get("avoid_static"):
             auction = e.get("auction_pct")
+            e["action_hint"] = pair_rule.pair_action_hint(
+                None if auction is None else float(auction))
             if auction is None or pair_rule.pair_open_ok(float(auction)):
                 e["active"] = True
                 e["point"] = pair_rule.PAIR_POINT

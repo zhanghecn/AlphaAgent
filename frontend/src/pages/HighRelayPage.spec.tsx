@@ -318,6 +318,39 @@ describe("HprLiveView", () => {
     expect(html).toContain("三高位一板换手最低,今开3~4.5且高于二板均开");
   });
 
+  it("shows S1 auction pending and qualified explanations beside the badge", () => {
+    const base = {
+      ...LIVE_PAYLOAD.entries[0],
+      point: "S1" as const,
+      candidates: [],
+      pair_candidate: true,
+    };
+    const pending = {
+      ...base,
+      vt_symbol: "002197.SZSE",
+      auction_pct: null,
+      action_hint: "9:25复核今开0~4;触板非一字买（当前竞价未出）",
+    };
+    const qualified = {
+      ...base,
+      vt_symbol: "600280.SSE",
+      auction_pct: 2.34,
+      action_hint: "今开+2.34%，在0~4竞价窗，等触板非一字买",
+    };
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprLiveView
+          payload={{ ...LIVE_PAYLOAD, entries: [pending, qualified] }}
+          availableDates={[]}
+          selectedDate={null}
+          onDateChange={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain("当前竞价未出");
+    expect(html).toContain("今开+2.34%，在0~4竞价窗，等触板非一字买");
+  });
+
   it("shows intraday sell alerts for open holdings (v7.36 两条提前跑)", () => {
     const html = renderToStaticMarkup(
       withProviders(

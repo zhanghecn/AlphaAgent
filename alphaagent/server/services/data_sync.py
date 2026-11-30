@@ -6269,15 +6269,6 @@ def _completed_stock_daily_session_coverage(
         updated_at = _as_aware_datetime(row.get("updated_at"))
         if updated_at is not None and updated_at.astimezone(_cn_tz).date() >= target_date:
             fresh_count += 1
-    spot_degraded = bool(stock_rows) and fresh_count < len(stock_rows) * 0.5
-    tradable_stock_rows = [
-        row for row in stock_rows
-        if spot_degraded or _stock_has_current_daily_quote(row, target_date)
-    ]
-    active_vt_symbols = {
-        vt_symbol(str(row["symbol"]), str(row["exchange"]))
-        for row in tradable_stock_rows
-    }
     with session_scope() as session:
         reference_date = _daily_session_reference_date(session, target_date)
         reference_vt_symbols = _daily_bar_symbols_for_date(session, reference_date)
@@ -6286,6 +6277,23 @@ def _completed_stock_daily_session_coverage(
         vt_symbol(str(row["symbol"]), str(row["exchange"]))
         for row in stock_rows
         if not _stock_has_current_daily_quote(row, target_date)
+    }
+    # 少量零成交/旧报价可以是停牌；大批量出现则仍是 spot 异常，不能豁免后
+    # 把残缺截面报成完整。绝对数与比例同时设门，避免小股票池或真实停牌误触发。
+    reference_non_trading = non_trading_vt_symbols & reference_vt_symbols
+    mass_non_trading = len(reference_non_trading) > max(
+        50, int(len(reference_vt_symbols) * 0.10)
+    )
+    spot_degraded = (
+        bool(stock_rows) and fresh_count < len(stock_rows) * 0.5
+    ) or mass_non_trading
+    tradable_stock_rows = [
+        row for row in stock_rows
+        if spot_degraded or _stock_has_current_daily_quote(row, target_date)
+    ]
+    active_vt_symbols = {
+        vt_symbol(str(row["symbol"]), str(row["exchange"]))
+        for row in tradable_stock_rows
     }
     newly_discovered_vt_symbols = {
         vt_symbol(str(row["symbol"]), str(row["exchange"]))

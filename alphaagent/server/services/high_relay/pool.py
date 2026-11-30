@@ -821,7 +821,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             branches = []
             wins = [(pair_rule.PAIR_OPEN_LO, pair_rule.PAIR_OPEN_HI)]
             gate = f"today_{pair_rule.PAIR_OPEN_LO:g}_{pair_rule.PAIR_OPEN_HI:g}"
-            pair_action_hint = "两三板一板换手更高;今开0~4,触板非一字买"
+            pair_action_hint = pair_rule.pair_action_hint()
             actionable = not avoid
             n_actionable += int(actionable)
         if triple_candidate and point == "—" and weak_point == "—":
