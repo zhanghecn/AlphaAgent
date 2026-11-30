@@ -883,6 +883,7 @@ class DataSyncRunner:
         all_items: list[dict[str, Any]] = []
         page = 1
         total: int | None = None
+        expected_total: int | None = None
         page_retries = 0
         self._report_progress("读取股票清单", current=0, current_label=f"第 {page} 页")
         while True:
@@ -890,6 +891,11 @@ class DataSyncRunner:
             data = self.adapter.list_stocks(page=page, page_size=page_size, sort=sort, refresh=True)
             items = data.get("items") or []
             total = data.get("total")
+            if not total and expected_total is None:
+                # 上游失败/降级时 total 常为 None；用数据库上一完整截面作参照，
+                # 否则 0/1000/3800 都会被“未知总数”静默记成成功。
+                expected_total = len(_select_daily_bar_stocks([], 0)) or None
+            total = total or expected_total
             if not items:
                 # 限流截断防御(2026-10-21 线上事故:限流空页静默截断 2000/5928 记 succeeded,
                 # stocks 新鲜度门控连锁踢票,日线逐日塌陷)——明显未到尾页时同页重试

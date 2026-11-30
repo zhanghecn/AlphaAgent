@@ -972,6 +972,32 @@ def test_stock_list_sync_uses_total_not_legacy_40_page_cap(monkeypatch):
     assert len(captured_items) == 4100
 
 
+@pytest.mark.parametrize("returned", [0, 50])
+def test_stock_list_sync_rejects_missing_total_when_cross_section_is_incomplete(
+    monkeypatch, returned,
+):
+    class FakeAdapter:
+        def list_stocks(self, page=1, page_size=200, sort="mktcap", refresh=False):
+            if page > 1:
+                return {"items": [], "total": None}
+            items = [{"symbol": f"{i:06d}", "exchange": "SSE", "name": str(i)}
+                     for i in range(returned)]
+            return {"items": items, "total": None}
+
+    monkeypatch.setattr(svc, "_select_daily_bar_stocks", lambda symbols, limit: [
+        {"symbol": f"{i:06d}", "exchange": "SSE"} for i in range(100)
+    ])
+    monkeypatch.setattr(svc, "_upsert_stocks", lambda items: len(items))
+    monkeypatch.setattr(svc.time, "sleep", lambda _seconds: None)
+
+    result = svc.DataSyncRunner(adapter=FakeAdapter())._run_sync_stock_list({})
+
+    assert result["status"] == "incomplete"
+    assert result["rows_read"] == returned
+    assert result["rows_written"] == returned
+    assert f"{returned}/100" in result["message"]
+
+
 def test_sector_period_scores_default_to_latest_complete_daily_date(monkeypatch):
     captured: dict[str, Any] = {}
 
