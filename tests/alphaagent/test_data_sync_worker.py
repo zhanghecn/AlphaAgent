@@ -3,6 +3,7 @@ from http.client import HTTPConnection
 import json
 from threading import Event
 
+from alphaagent.server.services import data_sync as data_sync_service
 from alphaagent.server.services import data_sync_worker
 
 
@@ -253,3 +254,54 @@ def test_report_reconcile_loop_repeats_and_survives_errors() -> None:
     )
 
     assert len(calls) >= 3
+
+
+# ── EOD 涨停池缺口自检(停机/进程重建造成的整日空洞) ──
+
+def test_eod_gap_repair_skips_live_session(monkeypatch) -> None:
+    called: list[str] = []
+    monkeypatch.setattr(data_sync_worker, "_in_live_session", lambda now: True)
+    monkeypatch.setattr(
+        data_sync_service,
+        "repair_recent_limit_up_pool_gaps",
+        lambda **kwargs: called.append("repair"),
+    )
+
+    data_sync_worker._repair_eod_gaps()
+
+    assert called == []
+
+
+def test_eod_gap_repair_triggers_rebuild_only_when_archived(monkeypatch) -> None:
+    monkeypatch.setattr(data_sync_worker, "_in_live_session", lambda now: False)
+    triggered: list[str] = []
+    monkeypatch.setattr(
+        data_sync_worker, "_trigger_backtest_rebuilds", lambda: triggered.append("rebuild"),
+    )
+    monkeypatch.setattr(
+        data_sync_service,
+        "repair_recent_limit_up_pool_gaps",
+        lambda **kwargs: {"missing": ["2026-11-24"], "archived": ["2026-11-24"]},
+    )
+
+    data_sync_worker._repair_eod_gaps()
+
+    assert triggered == ["rebuild"]
+
+
+def test_eod_gap_repair_does_not_rebuild_when_backfill_empty(monkeypatch) -> None:
+    monkeypatch.setattr(data_sync_worker, "_in_live_session", lambda now: False)
+    triggered: list[str] = []
+    monkeypatch.setattr(
+        data_sync_worker, "_trigger_backtest_rebuilds", lambda: triggered.append("rebuild"),
+    )
+    monkeypatch.setattr(
+        data_sync_service,
+        "repair_recent_limit_up_pool_gaps",
+        lambda **kwargs: {"missing": ["2026-11-24"], "archived": [],
+                          "skipped": "batch_running"},
+    )
+
+    data_sync_worker._repair_eod_gaps()
+
+    assert triggered == []

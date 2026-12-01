@@ -1226,22 +1226,36 @@ def test_recover_interrupted_eod_waits_for_its_scheduled_time(monkeypatch):
     assert recovered == []
 
 
-def test_primary_eod_recovery_defers_to_2130_retry_after_2100() -> None:
+def test_primary_eod_recovery_allows_after_hours_but_not_mid_session() -> None:
     primary = {"id": "eod_1800", "cron": "0 18 * * 1-5"}
-    retry = {"id": "eod_finalize_2130", "cron": "30 21 * * 1-5"}
+    interrupted_today = {
+        **primary,
+        "last_started_at": datetime.fromisoformat("2026-07-20T18:40:00+08:00"),
+    }
 
+    # 同一天 21:00 后仍允许恢复:21:30 补偿批已删除,不能把中断批留过夜。
     assert svc._interrupted_schedule_recovery_due(
-        primary,
+        interrupted_today,
         datetime.fromisoformat("2026-07-20T20:59:00+08:00"),
     ) is True
     assert svc._interrupted_schedule_recovery_due(
-        primary,
+        interrupted_today,
         datetime.fromisoformat("2026-07-20T21:00:00+08:00"),
+    ) is True
+
+    # 隔夜中断只在开盘前补(还能赶上今天 09:26 的池);盘中/盘后不跑。
+    assert svc._interrupted_schedule_recovery_due(
+        interrupted_today,
+        datetime.fromisoformat("2026-07-21T08:00:00+08:00"),
+    ) is True
+    assert svc._interrupted_schedule_recovery_due(
+        interrupted_today,
+        datetime.fromisoformat("2026-07-21T10:00:00+08:00"),
     ) is False
     assert svc._interrupted_schedule_recovery_due(
-        retry,
-        datetime.fromisoformat("2026-07-20T21:31:00+08:00"),
-    ) is True
+        interrupted_today,
+        datetime.fromisoformat("2026-07-21T17:00:00+08:00"),
+    ) is False
 
 
 def test_start_interrupted_schedule_recovery_drains_queue(monkeypatch):
@@ -4117,3 +4131,58 @@ def test_fbb_backtest_rerun_skips_when_report_already_fresh(monkeypatch):
 
     assert result["status"] == "skipped"
     assert calls == []
+
+
+# ── EOD 涨停池缺口自动修复(停机/进程重建后的数据自愈) ──
+
+def test_repair_recent_limit_up_pool_gaps_noop_when_complete(monkeypatch):
+    monkeypatch.setattr(svc, "missing_limit_up_pool_days", lambda days: [])
+    calls: list[tuple] = []
+    monkeypatch.setattr(svc, "run_job", lambda *a, **k: calls.append((a, k)))
+
+    result = svc.repair_recent_limit_up_pool_gaps()
+
+    assert result == {"missing": [], "archived": [], "skipped": None}
+    assert calls == []
+
+
+def test_repair_recent_limit_up_pool_gaps_skips_active_batch(monkeypatch):
+    monkeypatch.setattr(
+        svc, "missing_limit_up_pool_days", lambda days: [date(2026, 11, 24)],
+    )
+    monkeypatch.setattr(svc, "_latest_sync_batch_running", lambda: True)
+    calls: list[tuple] = []
+    monkeypatch.setattr(svc, "run_job", lambda *a, **k: calls.append((a, k)))
+
+    result = svc.repair_recent_limit_up_pool_gaps()
+
+    assert result["missing"] == ["2026-11-24"]
+    assert result["skipped"] == "batch_running"
+    assert calls == []
+
+
+def test_repair_recent_limit_up_pool_gaps_backfills_pool_and_touch(monkeypatch):
+    monkeypatch.setattr(
+        svc, "missing_limit_up_pool_days", lambda days: [date(2026, 11, 24)],
+    )
+    monkeypatch.setattr(svc, "_latest_sync_batch_running", lambda: False)
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        svc, "run_job",
+        lambda job_id, params: calls.append((job_id, params)) or {
+            "archived": ["2026-11-24"],
+            "empty": [],
+        },
+    )
+    from alphaagent.server.services.high_relay import eod_finalize
+    touched: list[date] = []
+    monkeypatch.setattr(
+        eod_finalize, "_backfill_touch_times",
+        lambda day: touched.append(day) or 1,
+    )
+
+    result = svc.repair_recent_limit_up_pool_gaps()
+
+    assert calls == [("backfill_limit_up_pool_snapshots", {"days": 15})]
+    assert touched == [date(2026, 11, 24)]
+    assert result["archived"] == ["2026-11-24"]

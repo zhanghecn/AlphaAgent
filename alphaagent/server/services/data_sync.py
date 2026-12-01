@@ -627,7 +627,6 @@ CURRENT_EOD_SCHEDULE_ID = "eod_1800"
 # 盘后主链(2026-09-30 重排):快段=日线+四池定版约15分钟出次日池,慢段后置;
 # 线上实测全链约40分钟。窗口阈值保留,防恢复逻辑误杀正常推进的主链。
 PRIMARY_EOD_BATCH_THRESHOLD_SECONDS = 5 * 60 * 60
-PRIMARY_EOD_RECOVERY_CUTOFF_HOUR = 21
 LEGACY_DEFAULT_BATCH_SCHEDULE_IDS = {
     "eod_finalize_2130",  # 2026-09-30 删:无条件全跑20job的补偿批(主链失败由数据健康页+手动重跑兜底)
     "eod_18h",
@@ -3354,6 +3353,13 @@ def start_sync_batch(
         _LATEST_BATCH_ID = batch_id
         _trim_batches_locked()
 
+    # 先落 running 再起线程:进程若在批处理刚开始时被重建,启动恢复才能看到
+    # 这条 schedule 并补跑;反过来先起线程再写状态会留下 last_status=None 的洞。
+    if schedule_id:
+        schedule_values: dict[str, Any] = {"last_status": "running"}
+        if source != "recovery":
+            schedule_values["last_started_at"] = datetime.now(timezone.utc)
+        _touch_schedule(schedule_id, **schedule_values)
     thread = threading.Thread(
         target=_run_sync_batch,
         args=(batch_id, {**(params or {}), "_job_ids": resolved}),
@@ -3362,11 +3368,6 @@ def start_sync_batch(
         daemon=True,
     )
     thread.start()
-    if schedule_id:
-        schedule_values: dict[str, Any] = {"last_status": "running"}
-        if source != "recovery":
-            schedule_values["last_started_at"] = datetime.now(timezone.utc)
-        _touch_schedule(schedule_id, **schedule_values)
     return get_sync_batch(batch_id)
 
 
@@ -4624,6 +4625,77 @@ def _nonnegative_result_count(value: object) -> int:
         return 0
 
 
+# ─── EOD gap repair ───────────────────────────────────────────────────────
+
+# 东财涨停池历史约 3 周;只补最近 15 个交易日,避免对已过期的洞反复请求。
+EOD_GAP_REPAIR_DAYS = 15
+
+
+def recent_trade_dates(days: int) -> list[date]:
+    """最近 days 个 distinct 交易日(升序)。"""
+    if days <= 0 or not is_database_configured():
+        return []
+    with session_scope() as session:
+        rows = session.execute(
+            select(schema.stock_daily_bars.c.trade_date)
+            .distinct()
+            .order_by(desc(schema.stock_daily_bars.c.trade_date))
+            .limit(int(days))
+        ).scalars().all()
+    return sorted(rows)
+
+
+def missing_limit_up_pool_days(days: int = EOD_GAP_REPAIR_DAYS) -> list[date]:
+    """最近 days 个交易日里没有 zt 池归档的日子(升序)。
+
+    进程重启/停机/调度中断都可能让 EOD 的涨停池归档漏跑;这里以当日 zt 池
+    是否有行为唯一判据,与手动回补任务口径一致。
+    """
+    trade_dates = recent_trade_dates(days)
+    if not trade_dates:
+        return []
+    with session_scope() as session:
+        archived = set(session.execute(
+            select(schema.limit_up_pool_snapshots.c.trade_date)
+            .where(
+                schema.limit_up_pool_snapshots.c.trade_date.in_(trade_dates),
+                schema.limit_up_pool_snapshots.c.pool_type == "zt",
+            )
+            .distinct()
+        ).scalars().all())
+    return [d for d in trade_dates if d not in archived]
+
+
+def repair_recent_limit_up_pool_gaps(
+    days: int = EOD_GAP_REPAIR_DAYS,
+) -> dict[str, Any]:
+    """自动补齐最近交易日缺失的涨停池,并回填首触时刻。
+
+    返回 {missing, archived, skipped, ...};已归档的日子由回补任务自行跳过。
+    回补任务内部按 zt 池是否有行判断,天然幂等;进程中断会整体回滚,下次重试。
+    """
+    missing = missing_limit_up_pool_days(days)
+    if not missing:
+        return {"missing": [], "archived": [], "skipped": None}
+    if _latest_sync_batch_running():
+        return {"missing": [d.isoformat() for d in missing],
+                "archived": [], "skipped": "batch_running"}
+    result = run_job("backfill_limit_up_pool_snapshots", {"days": days})
+    archived = [str(item) for item in (result.get("archived") or [])]
+    if archived:
+        # 回测的秒级首封直接读 limit_up_pool_snapshots;15 分钟首触表也要同步补,
+        # 否则 fanbao/w2s 等共用 w2s_touch_times 的链路仍然缺数据。
+        from alphaagent.server.services.high_relay import eod_finalize as hpr_eod
+
+        for text_day in archived:
+            try:
+                hpr_eod._backfill_touch_times(date.fromisoformat(text_day))
+            except Exception:
+                logger.warning("limit-up gap touch backfill failed: %s",
+                               text_day, exc_info=True)
+    return {"missing": [d.isoformat() for d in missing], **result}
+
+
 # ─── Scheduler ────────────────────────────────────────────────────────────
 
 def start_data_sync_scheduler() -> None:
@@ -4794,17 +4866,31 @@ def _interrupted_schedule_recovery_due(
     row: dict[str, object],
     now_china: datetime,
 ) -> bool:
-    """Keep heavy EOD recovery out of the live trading session."""
+    """Keep heavy EOD recovery out of the live trading session.
+
+    21:00 后的补偿批 eod_finalize_2130 已在 2026-09-30 删除,不能再用
+    "等到 21:30 重试"假设把中断批留过夜:收盘后到次日开盘前都允许恢复,
+    次日则按 last_started_at 判断是补前一天,而不是等今天 18:00。
+    """
 
     schedule_id = str(row.get("id") or "")
     if schedule_id != CURRENT_EOD_SCHEDULE_ID:
         return True
-    if (
-        schedule_id == CURRENT_EOD_SCHEDULE_ID
-        and now_china.hour >= PRIMARY_EOD_RECOVERY_CUTOFF_HOUR
-    ):
+    in_live_session = (
+        now_china.weekday() < 5
+        and (9, 15) <= (now_china.hour, now_china.minute) <= (15, 5)
+    )
+    if in_live_session:
         return False
     scheduled_at = _cron_scheduled_at_today(str(row.get("cron") or ""), now_china)
+    started_at = _as_aware_datetime(row.get("last_started_at"))
+    if (
+        started_at is not None
+        and started_at.astimezone(now_china.tzinfo).date() < now_china.date()
+    ):
+        # 补前一天的 EOD 只有在开盘前才有意义(能赶上今天 09:26 的池);
+        # 盘中/收盘后再跑会与今天的正常 EOD 抢批次,交给缺口自检补研究数据。
+        return now_china.hour < 9
     return scheduled_at is not None and now_china >= scheduled_at
 
 

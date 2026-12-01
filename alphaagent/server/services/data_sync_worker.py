@@ -13,7 +13,7 @@ import logging
 import os
 from pathlib import Path
 import signal
-from threading import Event, Thread
+from threading import Event, Thread, Timer
 
 from alphaagent.server.services.rebuild_runtime import report_rebuild_due
 
@@ -29,6 +29,9 @@ EXPECTED_RUNTIME_CONSTANTS = {
 # 23:05/23:20 cron 只在冷启动 90 分钟回溯窗内补跑,机器当晚没开就整天不刷新;
 # 周期自检让数据就绪后(~15:05 完整日线判定)自动补算,不再依赖深夜开机。
 REPORT_RECONCILE_INTERVAL_SECONDS = 600
+# EOD 涨停池归档漏跑检测:启动即查一次,之后每 30 分钟自检;补洞窗口=东财历史窗口。
+EOD_GAP_REPAIR_INTERVAL_SECONDS = 30 * 60
+EOD_GAP_REPAIR_INITIAL_DELAY_SECONDS = 180
 SCHEDULE_HEARTBEAT_MAX_AGE_SECONDS = {
     # 2026-10-02 短线页双主线重构:低吸线全线下线(调度停),
     # low_suction_live_scan 心跳要求随之移除(此前健康检查误报 503 ~3天)
@@ -66,6 +69,7 @@ def run_forever(*, stop_event: Event | None = None) -> None:
     start_data_sync_scheduler()
     _start_hpr_report_reconcile(stop_event=stop)
     _start_fbb_report_reconcile(stop_event=stop)
+    _start_eod_gap_repair(stop_event=stop)
     health_server: ThreadingHTTPServer | None = None
     try:
         health_server = start_worker_health_server()
@@ -123,11 +127,12 @@ def _start_report_reconcile(
     stop_event: Event | None,
     *,
     initial_delay_seconds: float = 0,
+    interval_seconds: float = REPORT_RECONCILE_INTERVAL_SECONDS,
 ) -> None:
     Thread(
         target=_report_reconcile_loop,
         args=(check,),
-        kwargs={"interval_seconds": REPORT_RECONCILE_INTERVAL_SECONDS,
+        kwargs={"interval_seconds": interval_seconds,
                 "stop_event": stop_event or Event(),
                 "initial_delay_seconds": initial_delay_seconds},
         name=name,
@@ -198,6 +203,63 @@ def _start_fbb_report_reconcile(stop_event: Event | None = None) -> None:
     首轮错开 120 秒:两条线全量回放峰值内存都大,不叠加(实测 hpr 单线 7.4GiB)。"""
     _start_report_reconcile("fbb-report-reconcile", _reconcile_fbb_report, stop_event,
                             initial_delay_seconds=120)
+
+
+def _in_live_session(now: datetime) -> bool:
+    """交易时段不跑补洞,避免和盘中扫描/实时推荐抢东财请求与数据库连接。"""
+    return now.weekday() < 5 and time(9, 15) <= now.time() <= time(15, 5)
+
+
+def _repair_eod_gaps() -> None:
+    """自动补齐最近交易日缺失的涨停池;补到新数据后触发两条回测重算。
+
+    停机、进程重建、EOD 批被中断都会留下整日空洞;这里按数据本身自检,
+    不依赖 schedule 的 last_status(中断窗口里它可能是 None)。
+    """
+    if _in_live_session(datetime.now(CHINA_TZ)):
+        return
+    from alphaagent.server.services.data_sync import repair_recent_limit_up_pool_gaps
+
+    result = repair_recent_limit_up_pool_gaps()
+    missing = [str(item) for item in (result.get("missing") or [])]
+    if not missing:
+        return
+    archived = [str(item) for item in (result.get("archived") or [])]
+    LOGGER.warning(
+        "EOD gap repair: missing=%s archived=%s skipped=%s",
+        ",".join(missing), ",".join(archived) or "-", result.get("skipped") or "-",
+    )
+    if archived:
+        _trigger_backtest_rebuilds()
+
+
+def _trigger_backtest_rebuilds() -> None:
+    """补洞改变了首封/首触数据,主动重算,不等下一次日线新鲜度自检。
+
+    两条线全量回放峰值内存都大(实测 hpr 单线 7.4GiB);fanbao 延后 4 分钟再起,
+    避免两个 DataFrame 全量回放叠加。
+    """
+    from alphaagent.server.services.high_relay import service as hpr_service
+
+    hpr_service.start_backtest_rebuild(source="reconcile")
+    timer = Timer(240.0, _rebuild_fanbao_after_gap)
+    timer.daemon = True
+    timer.start()
+
+
+def _rebuild_fanbao_after_gap() -> None:
+    from alphaagent.server.services.fanbao import service as fanbao_service
+
+    fanbao_service.start_backtest_rebuild(source="reconcile")
+
+
+def _start_eod_gap_repair(stop_event: Event | None = None) -> None:
+    """涨停池缺口自检:启动 3 分钟后首查,之后每 30 分钟一次。"""
+    _start_report_reconcile(
+        "eod-gap-repair", _repair_eod_gaps, stop_event,
+        initial_delay_seconds=EOD_GAP_REPAIR_INITIAL_DELAY_SECONDS,
+        interval_seconds=EOD_GAP_REPAIR_INTERVAL_SECONDS,
+    )
 
 
 @lru_cache(maxsize=1)
