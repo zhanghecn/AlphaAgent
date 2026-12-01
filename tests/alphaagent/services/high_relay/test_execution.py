@@ -99,6 +99,72 @@ def test_exit_day_close_blocks_same_stock_but_not_other_stock():
     assert decisions[2] == execution.ENTERED
 
 
+def test_basket_takes_top2_by_open_pct_and_splits_weights():
+    trades = pd.DataFrame([
+        {**_trade("A", "2024-08-01", "2024-08-02", "B1"), "买入开盘%": 3.0},
+        {**_trade("B", "2024-08-01", "2024-08-03", "C2"), "买入开盘%": 7.0},
+        {**_trade("C", "2024-08-01", "2024-08-04", "A1"), "买入开盘%": 1.0},
+    ])
+    out, decisions = execution.basket_replay(trades)
+    assert out["代码"].tolist() == ["B", "A"]
+    assert out["weight"].tolist() == [0.5, 0.5]
+    assert decisions[0] == execution.ENTERED
+    assert decisions[1] == execution.ENTERED
+    assert decisions[2] == execution.SKIPPED_NOT_SELECTED
+
+
+def test_basket_single_candidate_gets_full_weight():
+    trades = pd.DataFrame([
+        {**_trade("A", "2024-08-01", "2024-08-02", "B1"), "买入开盘%": 3.0},
+    ])
+    out, _ = execution.basket_replay(trades)
+    assert out["代码"].tolist() == ["A"]
+    assert out["weight"].tolist() == [1.0]
+
+
+def test_basket_excludes_same_stock_held_from_prior_trade():
+    trades = pd.DataFrame([
+        {**_trade("A", "2024-08-01", "2024-08-05", "B1"), "买入开盘%": 3.0},
+        {**_trade("A", "2024-08-02", "2024-08-06", "S1"), "买入开盘%": 9.0},
+        {**_trade("B", "2024-08-02", "2024-08-06", "C2"), "买入开盘%": 1.0},
+    ])
+    out, decisions = execution.basket_replay(trades)
+    assert out["代码"].tolist() == ["A", "B"]
+    assert decisions[1] == execution.SKIPPED_HOLDING
+    assert decisions[2] == execution.ENTERED
+
+
+def test_basket_puts_missing_open_pct_last():
+    trades = pd.DataFrame([
+        {**_trade("A", "2024-08-01", "2024-08-02", "B1"), "买入开盘%": None},
+        {**_trade("B", "2024-08-01", "2024-08-03", "C2"), "买入开盘%": 2.0},
+    ])
+    out, _ = execution.basket_replay(trades)
+    assert out["代码"].tolist() == ["B", "A"]
+
+
+def test_basket_s1_yields_when_another_candidate_exists():
+    trades = pd.DataFrame([
+        {**_trade("S", "2024-08-01", "2024-08-02", "S1"), "买入开盘%": 9.0},
+        {**_trade("B", "2024-08-01", "2024-08-03", "B1"), "买入开盘%": 3.0},
+    ])
+    out, decisions = execution.basket_replay(trades, sole_only_points={"S1"})
+    assert out["代码"].tolist() == ["B"]
+    assert out["weight"].tolist() == [1.0]
+    assert decisions[0] == execution.SKIPPED_SOLE_ONLY
+    assert decisions[1] == execution.ENTERED
+
+
+def test_basket_s1_trades_when_alone():
+    trades = pd.DataFrame([
+        {**_trade("S", "2024-08-01", "2024-08-02", "S1"), "买入开盘%": 2.0},
+    ])
+    out, decisions = execution.basket_replay(trades, sole_only_points={"S1"})
+    assert out["代码"].tolist() == ["S"]
+    assert out["weight"].tolist() == [1.0]
+    assert decisions[0] == execution.ENTERED
+
+
 def test_same_bucket_uses_exact_archive_only_when_all_candidates_have_it():
     day = date(2026, 7, 30)
     buckets = {("A", day): "09:45", ("B", day): "09:45"}

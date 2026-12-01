@@ -14,6 +14,9 @@ ENTERED = "entered"
 SKIPPED_HOLDING = "skipped_holding"
 SKIPPED_LATER = "skipped_later"
 SKIPPED_TIMING = "skipped_timing"
+SKIPPED_NOT_SELECTED = "not_selected"
+SKIPPED_SOLE_ONLY = "skipped_sole_only"
+BASKET_MAX = 2
 
 
 def _time_value(value: object) -> float | None:
@@ -118,5 +121,81 @@ def first_touch_replay(
             if idx != winner:
                 decisions[idx] = SKIPPED_LATER
     out = work.loc[accepted].drop(columns=["_buy_dt"])
+    out["同票持仓重叠"] = False
+    return out, decisions
+
+
+def _open_pct_value(value: object) -> float:
+    """今开%排序键:缺失/NaN 排最后,不参与首二。"""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float("-inf")
+    return number if number == number else float("-inf")
+
+
+def basket_replay(trades: pd.DataFrame, max_per_day: int = BASKET_MAX,
+                  sole_only_points: set[str] | None = None,
+                  ) -> tuple[pd.DataFrame, dict[object, str]]:
+    """同日多候选按今开%取前 N 只等权买入(默认 N=2)。
+
+    这是 v7.43 的成交模型:不再依赖首触时刻,完全由日线 买入开盘% 决定。
+    v7.44:sole_only_points 里的点(目前 S1)只在当日独占时出手——当天只要
+    还有别的候选,就不让它占前二篮子的半仓,避免稀释更强候选。
+    - 同日候选按今开%降序、代码升序稳定排序,取前 N;只有 1 只时满仓;
+    - 每只权重 = 1/当日入选数,组合日收益 = 各票 E3% 的加权平均;
+    - 同一只股票 E3 持仓未退出前不重复买;不同股票跨日不互斥;
+    - 未入选候选标 not_selected,持仓中的标 skipped_holding,
+      被独占门排除的标 skipped_sole_only。
+    """
+    sole_only_points = sole_only_points or set()
+    if not len(trades):
+        return trades.copy(), {}
+    work = trades.copy()
+    work["_buy_dt"] = pd.to_datetime(work["买入日"])
+    decisions: dict[object, str] = {}
+    accepted: list[tuple[object, float]] = []
+    last_exit: dict[str, pd.Timestamp] = {}
+    cap = max(1, int(max_per_day))
+    for day, group in work.groupby("_buy_dt", sort=True):
+        available: list[tuple[object, pd.Series]] = []
+        has_other = any(
+            str(row.get("方案点") or "") not in sole_only_points
+            for _, row in group.iterrows()
+        )
+        for idx, row in group.iterrows():
+            point = str(row.get("方案点") or "")
+            if sole_only_points and point in sole_only_points and has_other:
+                decisions[idx] = SKIPPED_SOLE_ONLY
+                continue
+            code = str(row["代码"])
+            prior_exit = last_exit.get(code)
+            if prior_exit is not None and day <= prior_exit:
+                decisions[idx] = SKIPPED_HOLDING
+            else:
+                available.append((idx, row))
+        if not available:
+            continue
+        available.sort(key=lambda item: (
+            -_open_pct_value(item[1].get("买入开盘%")),
+            str(item[1].get("代码") or ""),
+        ))
+        selected = available[:cap]
+        weight = 1.0 / len(selected)
+        for idx, row in selected:
+            accepted.append((idx, weight))
+            decisions[idx] = ENTERED
+            exit_day = pd.to_datetime(row.get("E3退出日"), errors="coerce")
+            if pd.notna(exit_day):
+                last_exit[str(row["代码"])] = exit_day
+        for idx, _ in available[len(selected):]:
+            decisions[idx] = SKIPPED_NOT_SELECTED
+    if not accepted:
+        out = work.iloc[0:0].drop(columns=["_buy_dt"]).copy()
+        out["weight"] = pd.Series(dtype=float)
+        out["同票持仓重叠"] = False
+        return out, decisions
+    out = work.loc[[idx for idx, _ in accepted]].drop(columns=["_buy_dt"]).copy()
+    out["weight"] = [weight for _, weight in accepted]
     out["同票持仓重叠"] = False
     return out, decisions

@@ -502,27 +502,40 @@ def _live_holdings() -> list[dict[str, object]]:
 
 
 def _month_summaries(days: list[dict[str, object]]) -> list[dict[str, object]]:
-    """按月汇总交割单(笔数/胜率/平均每笔/累计等权),最新在前。
-    收益汇总=可执行口径(v6.1):同票持仓重叠笔(未加仓)不计入,笔数含全部展示行。"""
+    """按月汇总交割单(天/笔/胜率/日均/累计),最新在前。
+
+    v7.43:日篮口径——每日入选1~2只票,收益=按权重的加权平均;胜率/日均/累计
+    均以「天」为单位,笔数只作展示。同票持仓重叠行不进收益。
+    """
     acc: dict[str, dict[str, float]] = {}
     for day in days:
         key = str(day.get("trade_date") or "")[:7]
         if not key:
             continue
-        bucket = acc.setdefault(key, {"count": 0, "win": 0, "sum_ret": 0.0, "exe": 0})
-        for t in day.get("trades") or []:
+        bucket = acc.setdefault(key, {"count": 0, "days": 0, "win": 0,
+                                      "sum_ret": 0.0, "exe": 0})
+        trades = day.get("trades") or []
+        bucket["count"] += len(trades)
+        weighted: list[tuple[float, float]] = []
+        for t in trades:
             ret = t.get("ret_pct")
-            if ret is None:
+            if ret is None or t.get("overlap"):
                 continue
-            bucket["count"] += 1
-            if t.get("overlap"):
-                continue  # 同票持仓中未成交,不进收益汇总
-            bucket["exe"] += 1
-            bucket["sum_ret"] += float(ret)
-            if float(ret) > 0:
-                bucket["win"] += 1
+            weight = float(t.get("weight") or 0.0)
+            if weight <= 0:
+                weight = 1.0
+            weighted.append((weight, float(ret)))
+        weight_sum = sum(w for w, _ in weighted)
+        if weight_sum <= 0:
+            continue
+        day_ret = sum(w * r for w, r in weighted) / weight_sum
+        bucket["days"] += 1
+        bucket["exe"] += 1
+        bucket["sum_ret"] += day_ret
+        if day_ret > 0:
+            bucket["win"] += 1
     return [
-        {"month": m, "count": int(v["count"]),
+        {"month": m, "count": int(v["count"]), "days": int(v["days"]),
          "win_rate": round(v["win"] / v["exe"] * 100, 1) if v["exe"] else None,
          "avg_ret_pct": round(v["sum_ret"] / v["exe"], 2) if v["exe"] else None,
          "total_ret_pct": round(v["sum_ret"], 2)}

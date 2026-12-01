@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 
 import type { HprLedgerDay, HprLedgerMonth, HprLedgerTrade } from "@/api/highRelay";
 import { EmptyState } from "@/components/EmptyState";
@@ -56,19 +56,31 @@ export function HprLedgerView({
   const [pointFilter, setPointFilter] = useState<string>("all");
   const [keyword, setKeyword] = useState("");
 
-  const rows = useMemo(() => {
+  const filteredDays = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    return ledgerDays.flatMap((day) =>
-      day.trades
-        .filter((t) => (pointFilter === "all" || t.point === pointFilter))
-        .filter((t) =>
-          !kw
-          || t.vt_symbol.toLowerCase().includes(kw)
-          || (t.name ?? "").toLowerCase().includes(kw),
-        )
-        .map((t) => ({ day, trade: t })),
-    );
+    const filtering = pointFilter !== "all" || !!kw;
+    return ledgerDays
+      .map((day) => {
+        const trades = day.trades
+          .filter((t) => (pointFilter === "all" || t.point === pointFilter))
+          .filter((t) =>
+            !kw
+            || t.vt_symbol.toLowerCase().includes(kw)
+            || (t.name ?? "").toLowerCase().includes(kw),
+          );
+        if (!trades.length) return null;
+        const weighted = trades
+          .filter((t) => t.ret_pct != null && !t.overlap)
+          .map((t) => [t.weight ?? 1, t.ret_pct as number] as const);
+        const weightSum = weighted.reduce((sum, [w]) => sum + w, 0);
+        const ret = weightSum > 0
+          ? weighted.reduce((sum, [w, r]) => sum + w * r, 0) / weightSum
+          : null;
+        return { day, trades, ret, filtering };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [ledgerDays, pointFilter, keyword]);
+  const tradeCount = filteredDays.reduce((sum, item) => sum + item.trades.length, 0);
 
   const pointSummaries = useMemo(
     () => summarizeByPoint(ledgerDays),
@@ -83,7 +95,11 @@ export function HprLedgerView({
     <section aria-label="高位接力历史交割单" className="rounded-lg border">
       <div className="border-b px-4 py-2 text-xs text-muted-foreground">
         回测模拟口径(非实盘):<span className="text-foreground">动态口诀组纪律——每月自动切换启用组(近一年哪组赚得多用哪组),当月未启用组的命中不成交</span>(2020-01~07 双开期两组都出手/2020-08~2023-08 弱市组 K 系/2023-09 起强市组八条)
-        ;成交笔触板买涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同一天多个合格候选谁第一个触板谁买,不同股票跨日不互斥,同一只股票未卖出时不重复买。主回测只列真实成交,实时前推成交随产品上线逐日沉淀。
+        ;同日候选按今开%取前2只等权买入(各1/2,只有1只时满仓),S1 只在独占日出手、有其它候选时让位,买入价=涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同日按今开%选前二,不再依赖首触时刻,不同股票跨日不互斥,同一只股票未卖出时不重复买。主回测只列入选成交,实时前推成交随产品上线逐日沉淀。
+      </div>
+      <div className="border-b px-4 py-2 text-[11px] text-muted-foreground">
+        日篮收益 = Σ(仓位 × 个股 E3);例如 50%×+9.00% + 50%×+17.14% = +13.07%。
+        个股收益不能直接相加;点筛选/搜票后按剩余票的仓位重新归一。
       </div>
 
       <PointSummaryBar summaries={pointSummaries} />
@@ -99,7 +115,7 @@ export function HprLedgerView({
           >
             {months.map((m) => (
               <option key={m.month} value={m.month}>
-                {m.month} · {m.count}笔 · 均{m.avg_ret_pct == null ? "--" : formatPct(m.avg_ret_pct)}
+                {m.month} · {m.days ?? m.count}天/{m.count}笔 · 均{m.avg_ret_pct == null ? "--" : formatPct(m.avg_ret_pct)}
               </option>
             ))}
           </select>
@@ -129,33 +145,52 @@ export function HprLedgerView({
             className="mt-1 block h-9 w-36 border bg-background px-2 text-sm text-foreground"
           />
         </label>
-        <span className="text-xs text-muted-foreground">{rows.length} 条记录</span>
+        <span className="text-xs text-muted-foreground">{tradeCount} 条记录 · {filteredDays.length} 天</span>
       </div>
 
-      {rows.length === 0 ? (
+      {tradeCount === 0 ? (
         <EmptyState message="无匹配记录" description="调整方案点筛选或搜索关键字" />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1080px] text-sm">
+          <table className="w-full min-w-[1180px] text-sm">
             <thead className="border-b bg-muted/30 text-xs text-muted-foreground">
               <tr>
-                <th className="px-3 py-2 text-left font-medium">日期</th>
                 <th className="px-3 py-2 text-left font-medium">股票</th>
                 <th className="px-3 py-2 text-left font-medium">点</th>
                 <th className="px-3 py-2 text-left font-medium">组</th>
+                <th className="px-3 py-2 text-right font-medium">仓位</th>
                 <th className="px-3 py-2 text-right font-medium">竞价</th>
                 <th className="px-3 py-2 text-right font-medium">买入价</th>
-                <th className="px-3 py-2 text-right font-medium">首触</th>
+                <th className="px-3 py-2 text-right font-medium">首触(参考)</th>
                 <th className="px-3 py-2 text-right font-medium">卖出价</th>
                 <th className="px-3 py-2 text-right font-medium">卖出日</th>
                 <th className="px-3 py-2 text-left font-medium">卖出原因</th>
                 <th className="px-3 py-2 text-right font-medium">持有板数</th>
                 <th className="px-3 py-2 text-right font-medium">收益(E3)</th>
+                <th className="px-3 py-2 text-right font-medium">加权贡献</th>
               </tr>
             </thead>
             <tbody className="divide-y">
-              {rows.map(({ day, trade }) => (
-                <LedgerRow key={`${day.trade_date}-${trade.vt_symbol}`} day={day.trade_date} trade={trade} />
+              {filteredDays.map(({ day, trades, ret, filtering }) => (
+                <Fragment key={day.trade_date}>
+                  <tr className="bg-muted/30">
+                    <td colSpan={13} className="px-3 py-2">
+                      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                        <span className="font-mono text-xs text-muted-foreground">{day.trade_date}</span>
+                        <span className={cn("text-sm font-semibold", tone(ret))}>
+                          日篮 {ret == null ? "--" : formatPct(ret)}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {trades.length}笔 · {weightLabel(trades)}
+                          {filtering ? " · 筛选子集按剩余仓位归一" : ""}
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                  {trades.map((trade) => (
+                    <LedgerRow key={`${day.trade_date}-${trade.vt_symbol}`} trade={trade} />
+                  ))}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -165,11 +200,18 @@ export function HprLedgerView({
   );
 }
 
-function LedgerRow({ day, trade }: { day: string; trade: HprLedgerTrade }) {
+function weightLabel(trades: HprLedgerTrade[]): string {
+  const weights = [...new Set(trades.map((t) => t.weight ?? 1))].sort((a, b) => b - a);
+  if (weights.length === 1) {
+    return weights[0] === 1 ? "满仓" : `各${Math.round(weights[0] * 100)}%`;
+  }
+  return weights.map((w) => `${Math.round(w * 100)}%`).join("/");
+}
+
+function LedgerRow({ trade }: { trade: HprLedgerTrade }) {
   const badge = POINT_BADGES[trade.point] ?? null;
   return (
     <tr className={trade.overlap ? "opacity-50" : undefined}>
-      <td className="px-3 py-2 font-mono tabular-nums text-xs text-muted-foreground">{day}</td>
       <td className="px-3 py-2">
         <StockIdentityLink name={trade.name ?? trade.vt_symbol} vtSymbol={trade.vt_symbol} />
       </td>
@@ -187,6 +229,9 @@ function LedgerRow({ day, trade }: { day: string; trade: HprLedgerTrade }) {
         ) : null}
       </td>
       <td className="px-3 py-2 text-xs text-muted-foreground">{trade.group4}</td>
+      <td className="px-3 py-2 text-right font-mono tabular-nums text-xs text-muted-foreground">
+        {Math.round((trade.weight ?? 1) * 100)}%
+      </td>
       <td className={cn("px-3 py-2 text-right font-mono tabular-nums", tone(trade.auction_pct))}>
         {trade.auction_pct == null ? "--" : formatPct(trade.auction_pct)}
       </td>
@@ -207,6 +252,9 @@ function LedgerRow({ day, trade }: { day: string; trade: HprLedgerTrade }) {
       <td className={cn("px-3 py-2 text-right font-mono tabular-nums font-medium", tone(trade.ret_pct))}>
         {trade.ret_pct == null ? "--" : formatPct(trade.ret_pct)}
       </td>
+      <td className={cn("px-3 py-2 text-right font-mono tabular-nums", tone(trade.weighted_ret_pct))}>
+        {trade.weighted_ret_pct == null ? "--" : formatPct(trade.weighted_ret_pct)}
+      </td>
     </tr>
   );
 }
@@ -219,6 +267,7 @@ function PointSummaryBar({
   if (!summaries.length) return null;
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
+      <span className="text-muted-foreground/60">分点逐票(未加权):</span>
       {summaries.map((s) => (
         <span key={s.point}>
           <span className="font-medium text-foreground">{s.point}</span> {s.count}笔 · 胜

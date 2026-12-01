@@ -252,12 +252,14 @@ export interface HprBacktestReport {
   /** v7.5 未启用时代参考层(全量命中)——实盘无成交的格子灰字显示 */
   ref_point_yearly?: Record<string, ({ year: string } & HprStats)[]>;
   execution_coverage?: {
-    mode: "first_touch_same_day";
+    mode: "basket_top2_open";
     candidate_n: number;
+    selected_trades: number;
+    selected_days: number;
+    max_per_day: number;
     skipped_holding: number;
-    skipped_later: number;
-    skipped_timing: number;
-    ambiguous_days: string[];
+    skipped_sole_only: number;
+    not_selected: number;
     touch_from: string | null;
     touch_to: string | null;
     note: string;
@@ -308,7 +310,11 @@ export interface HprLedgerTrade {
     | null;
   /** E3 收益(产品卖出纪律,与规则说明一致) */
   ret_pct: number | null;
-  /** 首触板15分钟K周期末刻(如"09:45"=首刻段); null=无分钟数据(2024-08前) */
+  /** v7.43 日篮权重:1(单票满仓)或 0.5(前二等权) */
+  weight?: number | null;
+  /** 日篮贡献 = 仓位 × E3%;同一天各票相加=日篮收益 */
+  weighted_ret_pct?: number | null;
+  /** 首触板15分钟K周期末刻(仅参考,不再参与成交判定) */
   touch: string | null;
   /** 同票持仓重叠(v6.1):前笔 E3 未退真实买不进,行保留展示但不进收益汇总 */
   overlap?: boolean;
@@ -317,6 +323,7 @@ export interface HprLedgerTrade {
 export interface HprLedgerDay {
   trade_date: string;
   count: number;
+  days?: number;
   win: number;
   avg_ret_pct: number | null;
   trades: HprLedgerTrade[];
@@ -325,6 +332,7 @@ export interface HprLedgerDay {
 export interface HprLedgerMonth {
   month: string;
   count: number;
+  days?: number;
   win_rate: number | null;
   avg_ret_pct: number | null;
   total_ret_pct: number;

@@ -133,17 +133,17 @@ export function HprBacktestView({
 
       <section className="rounded-lg border p-4">
         <div className="mb-2 text-sm font-semibold">
-          动态组 + 通用组 · 一年的成绩(2020起,含奇兵组统一首触口径)
+          动态组 + 通用组 · 一年的成绩(2020起,含奇兵组日篮口径)
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-sm">
             <thead className="border-b text-xs text-muted-foreground">
               <tr>
                 <th className="py-2 text-left font-medium">年</th>
-                <th className="py-2 text-right font-medium">出手次数</th>
-                <th className="py-2 text-right font-medium">平均每笔</th>
+                <th className="py-2 text-right font-medium">成交天数</th>
+                <th className="py-2 text-right font-medium">平均每日</th>
                 <th className="py-2 text-right font-medium">1万连乘(理论参考)</th>
-                <th className="py-2 text-right font-medium">每次固定1万(相加)</th>
+                <th className="py-2 text-right font-medium">每天固定1万(相加)</th>
               </tr>
             </thead>
             <tbody>
@@ -171,9 +171,8 @@ export function HprBacktestView({
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
           跨日不同股票可以并行,「1万连乘」只是理论参考,不是可执行的全仓净值;
-          「每次固定1万」=每笔独立固定一份的收益相加。同一天只成交首触一只,同票未卖不重复买。
-          同一天所有口诀只选第一个真实触板者;不同股票跨日不互斥,同一只股票没卖出时不重复买。
-          逐笔明细见「历史交割单」页。
+          「每天固定1万」=每个成交日固定一份的日篮收益相加。同日候选按今开%取前2只等权
+          (各1/2,只有1只时满仓),同票未卖不重复买;逐笔(含各票权重)见「历史交割单」页。
         </p>
       </section>
 
@@ -197,40 +196,40 @@ export function HprBacktestView({
           <section className="rounded-lg border border-primary/40 p-4">
             <div className="mb-2 flex flex-wrap items-baseline gap-x-6 gap-y-2">
               <div>
-                <span className="text-sm font-semibold text-primary">动态组 + 通用组 · 统一成交成绩</span>
-                <span className="ml-2 text-xs text-muted-foreground">含奇兵组,所有口诀共用同日首触规则</span>
+                <span className="text-sm font-semibold text-primary">动态组 + 通用组 · 日篮成交成绩</span>
+                <span className="ml-2 text-xs text-muted-foreground">含奇兵组;同日候选按今开%取前2只等权(1只满仓),S1 只在独占日出手</span>
               </div>
               <div>
                 <span className={cn("text-3xl font-bold font-mono tabular-nums", tone(ds.e3_pct))}>
                   {formatPct(ds.e3_pct ?? 0)}
                 </span>
-                <span className="ml-1 text-sm text-muted-foreground">平均每笔</span>
+                <span className="ml-1 text-sm text-muted-foreground">平均每日</span>
               </div>
               <div className="text-sm text-muted-foreground">
-                共 <span className="font-mono tabular-nums text-foreground">{ds.n}</span> 次出手 ·
-                胜率 <span className="font-mono tabular-nums text-foreground">{formatPct((ds.e3_win ?? 0) * 100)}</span>
+                共 <span className="font-mono tabular-nums text-foreground">{ds.n}</span> 个成交日 ·
+                日胜率 <span className="font-mono tabular-nums text-foreground">{formatPct((ds.e3_win ?? 0) * 100)}</span>
                 {dop?.n ? (
-                  <> · 对照两组全开 <span className="font-mono tabular-nums">{dop.n}笔·均{formatPct(dop.e3_pct ?? 0)}</span>
-                  <span className="text-muted-foreground">(不挑组少赚近一半)</span></>
+                  <> · 对照两组全开 <span className="font-mono tabular-nums">{dop.n}天·均{formatPct(dop.e3_pct ?? 0)}</span></>
                 ) : null}
               </div>
               <div className="text-xs text-muted-foreground">
                 分年 {yearly.map((y) =>
-                  `${y.year}:${y.e3_pct == null ? "--" : formatPct(y.e3_pct)}(${y.n}笔)`).join(" · ")}
-                {" "}—— 每年都是正的
+                  `${y.year}:${y.e3_pct == null ? "--" : formatPct(y.e3_pct)}(${y.n}天)`).join(" · ")}
               </div>
             </div>
             <div className="text-xs text-muted-foreground">
-              普通口诀按月切组,通用组与奇兵常开;每天只成交首触一只,跨日不同股票不互斥。
-              不含奇兵的同口径对照为 {report.summary["dyn_without_qibing"]?.n ?? 0}笔·均
-              {formatPct(report.summary["dyn_without_qibing"]?.e3_pct ?? 0)};交割单与下方明细均为合并后的真实成交。
+              普通口诀按月切组,通用组与奇兵常开;同日候选按今开%取前2只等权(各1/2,1只满仓),
+              跨日不同股票不互斥,同票未卖不重复。日篮收益=各票 E3% 按权重加权平均。
+              不含奇兵的同口径对照为 {report.summary["dyn_without_qibing"]?.n ?? 0}天·均
+              {formatPct(report.summary["dyn_without_qibing"]?.e3_pct ?? 0)}。
             </div>
             {report.execution_coverage ? (
               <div className="mt-1 text-[11px] text-muted-foreground">
-                首触时刻覆盖 {report.execution_coverage.touch_from ?? "--"} ~ {report.execution_coverage.touch_to ?? "--"};
-                只有一只真实触板候选时无需时刻;同桶候选都有秒级归档时优先复核,仍无法区分先后才不成交。
-                顺序不明 {report.execution_coverage.skipped_timing} 个候选 /
-                {report.execution_coverage.ambiguous_days.length} 个交易日,均未计入成交。
+                {report.execution_coverage.candidate_n} 个候选 → 入篮 {report.execution_coverage.selected_trades} 只 /
+                {report.execution_coverage.selected_days} 天;同日最多 {report.execution_coverage.max_per_day} 只,
+                未入选 {report.execution_coverage.not_selected} / 持仓中 {report.execution_coverage.skipped_holding} /
+                S1让位 {report.execution_coverage.skipped_sole_only}。
+                {report.execution_coverage.note}
               </div>
             ) : null}
           </section>
@@ -297,9 +296,10 @@ export function HprBacktestView({
       </section>
 
       <section className="rounded-lg border p-4">
-        <div className="mb-2 text-sm font-semibold">分年明细 · 统一首触成交口径(格 = 平均每笔 · 小字 = 笔数·胜率)</div>
+        <div className="mb-2 text-sm font-semibold">分年明细 · 日篮成交口径(格 = 平均每日/每票 · 小字 = 天数/票数·胜率)</div>
         <div className="mb-2 text-[11px] text-muted-foreground">
           正常色=实盘成交(上月末状态管本月):2020-01~07 双开暖机 → 2020-08~2023-08 弱市组 → 2023-09 起强市组;
+          分口诀行=入选票逐笔(n=票数),日篮合计行=按日加权(n=成交天数);
           <span className="text-muted-foreground/70"> 灰字=该时代未启用组的参考(只体检不出手,如八条在 2021-22、K 系在 2024 起)</span>。
         </div>
         <div className="overflow-x-auto">
@@ -323,7 +323,7 @@ export function HprBacktestView({
                 // v7.5 行序:强市八条 → K 系六条 → 动态组合计(整表实盘口径;旧物化兜底研究口径行)
                 const rowKeys: string[] = [...POINTS, ...WEAK_POINTS, ...QIBING_POINTS, "dyn"];
                 const nameOf = (pk: string) =>
-                  pk === "dyn" ? "统一成交合计(含奇兵)" :
+                  pk === "dyn" ? "日篮合计(含奇兵)" :
                   POINT_SHORT[pk] ?? WEAK_POINT_SHORT[pk] ?? QIBING_POINT_SHORT[pk] ?? pk;
                 return rowKeys.map((pk) => {
                   const src = pk === "dyn"
@@ -357,7 +357,7 @@ export function HprBacktestView({
                                   {y.e3_pct == null ? "--" : formatPct(y.e3_pct)}
                                 </div>
                                 <div className="text-[10px] text-muted-foreground">
-                                  {y.n}笔 · {y.e3_win == null ? "--" : formatPct(y.e3_win * 100)}
+                                  {y.n}{pk === "dyn" ? "天" : "笔"} · {y.e3_win == null ? "--" : formatPct(y.e3_win * 100)}
                                 </div>
                               </>
                             ) : ref && ref.n ? (
@@ -382,7 +382,7 @@ export function HprBacktestView({
                               {total.e3_pct == null ? "--" : formatPct(total.e3_pct)}
                             </div>
                             <div className="text-[10px] text-muted-foreground">
-                              {total.n}笔 · {total.e3_win == null ? "--" : formatPct(total.e3_win * 100)}
+                              {total.n}{pk === "dyn" ? "天" : "笔"} · {total.e3_win == null ? "--" : formatPct(total.e3_win * 100)}
                             </div>
                           </>
                         ) : (
@@ -431,8 +431,8 @@ export function HprBacktestView({
             <thead className="sticky top-0 border-b bg-background text-xs text-muted-foreground">
               <tr>
                 <th className="py-2 text-left font-medium">月份</th>
-                <th className="py-2 text-right font-medium">笔数</th>
-                <th className="py-2 text-right font-medium">平均每笔</th>
+                <th className="py-2 text-right font-medium">次数</th>
+                <th className="py-2 text-right font-medium">平均每日/每票</th>
                 <th className="py-2 text-right font-medium">胜率</th>
               </tr>
             </thead>

@@ -105,7 +105,10 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
                     "A2前10日腿(v6.3):首板前10个交易日涨幅≥10%(近端透支)不命中,阳组专属。"
                     "v7.1:事件回放含2020起(题库弱市组段);主统计2023+;弱市组K系另行"
                     "summary(K*/weak_all=2023+段,weak_era=2020-22定型段);动态口诀组="
-                    "近9月两组剔3均值高者整组启用(v7.15)。"),
+                    "近9月两组剔3均值高者整组启用(v7.15)。"
+                    "v7.43:同日多候选不再依赖首触时刻,按今开%取前2只等权(各1/2),"
+                    "只有1只时满仓;头部成绩=日篮(n=成交天数),分口诀明细=入选票逐笔。"
+                    "v7.44:S1只在当日独占时出手,有其它候选时让位,避免半仓稀释更强候选。"),
         "group4_labels": contracts.GROUP4_LABELS,
         "point_labels": contracts.POINT_LABELS,
         "point_levels": contracts.POINT_LEVELS,
@@ -123,7 +126,6 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         "radar": _radar_stats(done),
     }
     touch_map = repository.load_touch_map()
-    exact_touch_map = repository.load_exact_touch_map()
     payload["ledger_days"] = _ledger_days(frames["all"], touch_map)
     # v7.1:dyn_trades 用全时段(2020 起)——切换历史完整六年;
     # v7.3 月状态也由这份轻表派生(单一数据源,构建一次共用)
@@ -180,23 +182,27 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
 
     combined_points = take.where(take != "", special_points)
     combined_candidates = _candidate_frame((take != "") | special_mask, combined_points)
-    executed, decisions = execution.first_touch_replay(combined_candidates, touch_map, exact_touch_map)
+    # v7.43 成交模型:同日多候选不再依赖首触时刻,按今开%取前2只等权;
+    # 只有1只时满仓,同票持仓未退不重复买。完全由日线决定,历史可复现。
+    executed, decisions = execution.basket_replay(
+        combined_candidates, sole_only_points={"S1"})
     base_candidates = _candidate_frame(take != "", take)
-    base, _ = execution.first_touch_replay(base_candidates, touch_map, exact_touch_map)
+    base, _ = execution.basket_replay(
+        base_candidates, sole_only_points={"S1"})
     # 旧版同票去重账本仅作回归审计,不参与新成绩计算或独立展示。
     legacy = base_candidates.copy()
     _mark_overlap(legacy)
     legacy = legacy[~legacy["同票持仓重叠"]]
     summary["dyn_legacy"] = _stats(legacy)
     payload["dyn_legacy_totals"] = _yearly_totals(legacy)
-    summary["dyn_without_qibing"] = _stats(base)
-    summary["dyn_sim"] = _stats(executed)
+    summary["dyn_without_qibing"] = _basket_stats(base)
+    summary["dyn_sim"] = _basket_stats(executed)
 
-    # 历史票与主成绩读取同一次触板竞争结果;同票由别的口诀成交只算“共用”,
-    # 被其他股票持仓、较晚触板或顺序不明挡住才算未成交,不重复累计收益。
+    # 历史票与主成绩读取同一次篮子选择;同票持仓中只标 holding,
+    # 未入选标 not_selected,不再有“首触顺序不明不成交”。
     actual_by_event = {idx: str(row["方案点"]) for idx, row in executed.iterrows()}
-    skip_states = {execution.SKIPPED_HOLDING, execution.SKIPPED_LATER,
-                   execution.SKIPPED_TIMING}
+    selected_weight = {idx: float(row["weight"]) for idx, row in executed.iterrows()}
+    skip_states = {execution.SKIPPED_HOLDING}
     original_hits["_执行状态"] = [
         decisions.get(idx) if take.loc[idx] else None for idx in original_hits.index
     ]
@@ -212,6 +218,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     hit_frames = []
     for frame in (original_hits, *special_hit_frames):
         frame["_实际口诀"] = [actual_by_event.get(idx) for idx in frame.index]
+        frame["_入篮"] = [status == execution.ENTERED for status in frame["_执行状态"]]
+        frame["_权重"] = [selected_weight.get(idx) for idx in frame.index]
         frame["同票持仓重叠"] = [status in skip_states for status in frame["_执行状态"]]
         hit_frames.append(frame)
     hit_frame = pd.concat(hit_frames, ignore_index=True)
@@ -224,36 +232,40 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     open_points = open_points.where(open_points != "—", "").where(~_avoid_mask, "")
     open_combined_points = open_points.where(open_points != "", special_points)
     open_candidates = _candidate_frame((open_points != "") | special_mask, open_combined_points)
-    open_combined, _ = execution.first_touch_replay(open_candidates, touch_map, exact_touch_map)
-    summary["dyn_open_all"] = _stats(open_combined)
-    payload["dyn_sim_yearly"] = _yearly(executed)
-    payload["dyn_sim_totals"] = _yearly_totals(executed)
-    payload["dyn_without_qibing_yearly"] = _yearly(base)
-    payload["dyn_without_qibing_totals"] = _yearly_totals(base)
-    payload["dyn_open_yearly"] = _yearly(open_combined)
+    open_combined, _ = execution.basket_replay(
+        open_candidates, sole_only_points={"S1"})
+    daily_executed = _basket_daily(executed)
+    daily_base = _basket_daily(base)
+    daily_open = _basket_daily(open_combined)
+    summary["dyn_open_all"] = _basket_stats(open_combined)
+    payload["dyn_sim_yearly"] = _yearly(daily_executed)
+    payload["dyn_sim_totals"] = _yearly_totals(daily_executed)
+    payload["dyn_without_qibing_yearly"] = _yearly(daily_base)
+    payload["dyn_without_qibing_totals"] = _yearly_totals(daily_base)
+    payload["dyn_open_yearly"] = _yearly(daily_open)
+    # 分口诀表=入选票逐笔(一次一只票,n=票数);头部 dyn 行=日篮组合(n=成交天数)
     payload["dyn_point_yearly"] = {pk: _yearly(g_) for pk, g_ in executed.groupby("方案点")}
     payload["dyn_point_monthly"] = {pk: _monthly(g_) for pk, g_ in executed.groupby("方案点")}
     payload["dyn_point_totals"] = {pk: _stats(g_) for pk, g_ in executed.groupby("方案点")}
-    payload["dyn_point_monthly"]["all"] = _monthly(executed)
+    payload["dyn_point_monthly"]["all"] = _monthly(daily_executed)
     payload["ref_point_yearly"] = {
         **{pk: _yearly(done_all[done_all["方案点"] == pk]) for pk in contracts.POINT_KEYS},
         **{k: _yearly(done_all[done_all["弱口诀"] == k]) for k in contracts.WEAK_POINT_KEYS},
     }
     payload["dyn_ledger_days"] = _ledger_days(executed, touch_map)
-    timing_days = sorted({pd.Timestamp(done_all.loc[idx, "买入日"]).date().isoformat()
-                          for idx, status in decisions.items()
-                          if status == execution.SKIPPED_TIMING})
     touch_days = sorted({day for _, day in touch_map})
     payload["execution_coverage"] = {
-        "mode": "first_touch_same_day",
+        "mode": "basket_top2_open",
         "candidate_n": int(len(combined_candidates)),
+        "selected_trades": int(len(executed)),
+        "selected_days": int(executed["买入日"].nunique()) if len(executed) else 0,
+        "max_per_day": int(execution.BASKET_MAX),
         "skipped_holding": sum(s == execution.SKIPPED_HOLDING for s in decisions.values()),
-        "skipped_later": sum(s == execution.SKIPPED_LATER for s in decisions.values()),
-        "skipped_timing": sum(s == execution.SKIPPED_TIMING for s in decisions.values()),
-        "ambiguous_days": timing_days,
+        "skipped_sole_only": sum(s == execution.SKIPPED_SOLE_ONLY for s in decisions.values()),
+        "not_selected": sum(s == execution.SKIPPED_NOT_SELECTED for s in decisions.values()),
         "touch_from": touch_days[0].isoformat() if touch_days else None,
         "touch_to": touch_days[-1].isoformat() if touch_days else None,
-        "note": "同日首触一只,跨日不同股票不互斥,同票未卖不重复;同桶双方有秒级归档时优先复核,无法分辨先后不猜顺序",
+        "note": "同日候选按今开%取前2只等权(各1/2),只有1只时满仓;S1只在独占日出手,有其它候选时让位;同票持仓未退不重复;完全由日线决定,不依赖首触时刻",
     }
     if bars is not None:
         payload["pose_cases"] = _pose_cases(E, bars)
@@ -317,7 +329,11 @@ def _koujue_trades(done: pd.DataFrame,
         sub = _text(r.get("方案子项")) or ""
         weak_sub = _text(r.get("弱子项")) or sub
         eligible_take = contracts.dyn_take_point(state, strong_no, weak_no, sub)
-        # 同票可能同时命中S1与原口诀;实际成交归属以统一触板竞争结果为准。
+        # 同票可能同时命中S1与原口诀;实际成交归属以统一篮子选择结果为准。
+        in_basket = r.get("_入篮")
+        # 旧测试/旧物化帧没有 _入篮 列,按旧语义视为已成交;生产 hit_frame 必带该列。
+        selected = bool(in_basket) if in_basket is not None else True
+        weight = _sr(r.get("_权重"), 2) if selected else None
         take = _text(r.get("_实际口诀")) or eligible_take
         # v7.34 高价锁仓回避行=命中也不买:tk 恒 false(面板保留可考,不计成交)。
         avoid_hit = bool(r.get("回避"))
@@ -331,6 +347,7 @@ def _koujue_trades(done: pd.DataFrame,
             "xd": _text(r.get("E3退出日")), "xp": _sr(r.get("E3退出价"), 3),
             "xr": _text(r.get("E3原因")), "r": _sr(r["E3%"], 2),
             "ov": bool(r["同票持仓重叠"]), "st": state,
+            "sel": selected, "w": weight,
             "skip": _text(r.get("_执行状态")),
             "b1o": _sr(r.get("b1开盘%"), 2), "b2o": _sr(r.get("b2开盘%"), 2),
             "b3o": _sr(r.get("b3开盘%"), 2),
@@ -341,11 +358,11 @@ def _koujue_trades(done: pd.DataFrame,
         }
         if weak_no != "—":
             out.append({**base, "s": weak_sub, "g": "weak", "p": weak_no,
-                        "tk": take == weak_no and not base["ov"] and not avoid_hit,
+                        "tk": selected and take == weak_no and not base["ov"] and not avoid_hit,
                         "tp": take or None})
         if strong_no != "—":
             out.append({**base, "s": sub, "g": "strong", "p": strong_no,
-                        "tk": take == strong_no and not base["ov"] and not avoid_hit,
+                        "tk": selected and take == strong_no and not base["ov"] and not avoid_hit,
                         "tp": take or None})
     out.sort(key=lambda t: str(t.get("d") or ""), reverse=True)
     return out
@@ -676,6 +693,48 @@ def _stats(e: pd.DataFrame) -> dict[str, object]:
     }
 
 
+def _basket_daily(executed: pd.DataFrame) -> pd.DataFrame:
+    """把当日入选的 1~2 只票折成一行日篮(权重和=1)。
+
+    头部成绩/分年/月度/净值曲线读这份日篮:日收益=各票 E3% 按权重加权平均,
+    n=成交天数;分口诀明细仍读入选票逐笔。
+    """
+    if not len(executed):
+        return executed.copy()
+    rows: list[pd.Series] = []
+    for _, g_ in executed.groupby("买入日", sort=True):
+        weights = pd.to_numeric(g_.get("weight"), errors="coerce")
+        if weights is None or weights.isna().all() or float(weights.sum()) <= 0:
+            weights = pd.Series(1.0 / len(g_), index=g_.index)
+        weights = weights.fillna(0.0)
+        total = float(weights.sum())
+        weights = weights / total if total > 0 else pd.Series(1.0 / len(g_), index=g_.index)
+        row = g_.iloc[0].copy()
+        for column in ("E3%", "次日收%", "持有到断板%", "封住"):
+            if column not in g_.columns:
+                continue
+            values = pd.to_numeric(g_[column], errors="coerce")
+            mask = values.notna()
+            if not bool(mask.any()):
+                row[column] = np.nan
+                continue
+            weight_sum = float(weights[mask].sum())
+            row[column] = (float((values[mask] * weights[mask]).sum()) / weight_sum
+                           if weight_sum > 0 else np.nan)
+        points = sorted({str(v) for v in g_["方案点"] if str(v) != "—"})
+        row["方案点"] = "+".join(points) if points else "—"
+        row["代码"] = "+".join(str(v) for v in g_["代码"])
+        row["weight"] = 1.0
+        row["同票持仓重叠"] = False
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _basket_stats(executed: pd.DataFrame) -> dict[str, object]:
+    """日篮口径汇总:n=成交天数,胜率/均值按日篮收益算。"""
+    return _stats(_basket_daily(executed))
+
+
 def _yearly(e: pd.DataFrame) -> list[dict[str, object]]:
     if not len(e):
         return []
@@ -840,13 +899,14 @@ def _radar_stats(done: pd.DataFrame) -> dict[str, object]:
 
 
 def _ledger_days(trades: pd.DataFrame, touch_map: dict | None = None) -> list[dict[str, object]]:
-    """全历史模拟交割单(方案点命中口径,全点合并,不限仓位不限天数;月份筛选由 API 层切片)。
+    """全历史模拟交割单(v7.43 日篮口径;月份筛选由 API 层切片)。
 
+    同日候选按今开%取前2只等权(各1/2,1只满仓),每票带 weight;
+    日篮收益 = 各票 E3% 按权重加权平均,天胜率/月度汇总都按这个日收益。
     退出 = 产品卖出纪律(E3):买入次日起每天只看尾盘——涨停继续拿、封死跌停卖不出去
-    顺延次日尾盘、其余尾盘按收盘价卖(15日兜底);收益=E3单一口径(与规则说明一致,
-    不再下发研究口径E0)。
-    touch: {(vt_symbol, 买入日): 'HH:MM'} 首触板15分钟末刻;无数据=None(2024-08前)。
-    overlap = 同票持仓重叠(前笔 E3 未退,真实买不进):行保留展示,收益汇总不计入(v6.1)。
+    顺延次日尾盘、其余尾盘按收盘价卖(15日兜底);收益=E3单一口径。
+    touch: {(vt_symbol, 买入日): 'HH:MM'} 仅参考展示,不参与成交判定。
+    overlap = 同票持仓重叠(前笔 E3 未退,真实买不进):行保留展示,收益汇总不计入。
     """
     touch_map = touch_map or {}
     e = trades.dropna(subset=["E3%"]).copy()
@@ -871,17 +931,28 @@ def _ledger_days(trades: pd.DataFrame, touch_map: dict | None = None) -> list[di
             "exit_price": _sr(r["E3退出价"], 3),
             "exit_reason": r["E3原因"],
             "ret_pct": _sr(r["E3%"], 2),
+            "weight": _sr(r.get("weight"), 2) if r.get("weight") is not None else 1.0,
+            "weighted_ret_pct": (
+                round(float(r.get("weight") or 0.0) * float(r["E3%"]), 2)
+                if pd.notna(r["E3%"]) else None
+            ),
             "touch": touch_map.get((str(r["代码"]), r["entry_day"])),
             "overlap": bool(r["同票持仓重叠"]),
         } for _, r in g_.iterrows()]
-        rets = [float(t["ret_pct"]) for t in items
-                if t["ret_pct"] is not None and not t["overlap"]]
+        # 日篮收益=当日入选票按权重加权平均(1只=100%,2只=各50%)
+        weighted = [(float(t["weight"] or 0.0), float(t["ret_pct"]))
+                    for t in items
+                    if t["ret_pct"] is not None and not t["overlap"]]
+        weight_sum = sum(w for w, _ in weighted)
+        day_ret = (sum(w * r for w, r in weighted) / weight_sum
+                   if weight_sum > 0 else None)
         out.append({
             "trade_date": day.isoformat(),
             "trades": items,
             "count": len(items),
-            "win": sum(1 for r in rets if r > 0),
-            "avg_ret_pct": round(sum(rets) / len(rets), 2) if rets else None,
+            "days": 1,
+            "win": 1 if day_ret is not None and day_ret > 0 else 0,
+            "avg_ret_pct": round(day_ret, 2) if day_ret is not None else None,
         })
     return out
 
