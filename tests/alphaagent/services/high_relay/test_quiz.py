@@ -56,7 +56,7 @@ def test_yizi_chain_miss_row_prefers_c3_over_c2():
     assert fail_fields == ["今开"]
     assert row is not None
     assert row["no"] == "C3"
-    assert row["b3"] == "换手3~5"
+    assert row["b3"] == "换手2.75~5"
     assert row["today"] == "6~9.5"
     assert row["stat"] == "5笔·胜100%·均+13.2"
 

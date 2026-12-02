@@ -8,7 +8,7 @@ from alphaagent.server.services.high_relay import contracts, pool, quiz
 def _k4(**overrides):
     kwargs = {
         "group4": "三接四阳", "b1_open": 1.0, "b2_open": 0.0, "b3_open": 5.0,
-        "auction_pct": 1.0, "b1_turn": 6.0, "b2_turn": 10.0, "b3_turn": 15.0,
+        "auction_pct": 2.5, "b1_turn": 6.0, "b2_turn": 10.0, "b3_turn": 15.0,
         "foundation_chg": 0.0, "prev_wave60": 0, "dist_h60": -10.0,
         "b1_type": "下影", "b2_type": "下影", "b3_type": "下影",
     }
@@ -71,6 +71,6 @@ def test_quiz_explains_weak_board_type_leg():
 
 
 def test_version():
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.44"
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.45"
     assert quiz.QUIZ_CONTENT_VERSION == 68
 

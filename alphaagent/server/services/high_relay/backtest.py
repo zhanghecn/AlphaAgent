@@ -108,7 +108,9 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
                     "近9月两组剔3均值高者整组启用(v7.15)。"
                     "v7.43:同日多候选不再依赖首触时刻,按今开%取前2只等权(各1/2),"
                     "只有1只时满仓;头部成绩=日篮(n=成交天数),分口诀明细=入选票逐笔。"
-                    "v7.44:S1只在当日独占时出手,有其它候选时让位,避免半仓稀释更强候选。"),
+                    "v7.44:S1只在当日独占时出手,有其它候选时让位,避免半仓稀释更强候选。"
+                    "v7.45:全景核对(先放宽看数据再收窄)后四处边界修正——A1平开今开上界6→5.5、"
+                    "K4一板平开今开下界0→2、K5二板开上界3→3.25、C3三换手下界3→2.75;均为剔亏或双笔独立正收益。"),
         "group4_labels": contracts.GROUP4_LABELS,
         "point_labels": contracts.POINT_LABELS,
         "point_levels": contracts.POINT_LEVELS,
