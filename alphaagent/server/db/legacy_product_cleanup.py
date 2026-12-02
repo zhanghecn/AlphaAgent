@@ -52,6 +52,7 @@ LEGACY_TABLES = (
     "quant_stock_signals",
     "quant_signal_runs",
     "quant_strategy_templates",
+    "market_timing_panel",
 )
 
 

@@ -438,14 +438,6 @@ DEFAULT_JOBS: tuple[JobDefinition, ...] = (
         default_params={"periods": ["20d"], "sector_limit": 0},
     ),
     JobDefinition(
-        id="refresh_market_timing_panel",
-        name="大盘择时物化面板",
-        description="预计算大盘择时的全市场广度、信号和回测面板。",
-        source_id="akshare",
-        target_table="market_timing_panel",
-        default_params={},
-    ),
-    JobDefinition(
         id="sync_stock_fund_flows",
         name="个股资金流",
         description="同步个股资金流向数据。",
@@ -581,7 +573,6 @@ JOB_CADENCES: dict[str, JobCadence] = {
     "sync_stock_lhb_records": JobCadence(CADENCE_LHB, CATEGORY_EVENTS, 1, "stock_lhb_records", "trade_date"),
     "sync_stock_notices": JobCadence(CADENCE_EOD_DAILY, CATEGORY_EVENTS, 2, "stock_events", "updated_at"),
     "sync_sector_period_scores": JobCadence(CADENCE_EOD_DAILY, CATEGORY_SECTOR_RESEARCH, 1, "sector_period_scores", "updated_at"),
-    "refresh_market_timing_panel": JobCadence(CADENCE_INTRADAY, CATEGORY_SECTOR_RESEARCH, 1, "market_timing_panel", "computed_at"),
     "sync_sector_list": JobCadence(CADENCE_IRREGULAR, CATEGORY_MARKET_BASIC, 7, "sectors", "updated_at"),
     "sync_sector_members": JobCadence(CADENCE_IRREGULAR, CATEGORY_MARKET_BASIC, 7, "sector_memberships", "updated_at"),
     "sync_stock_sector_memberships": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BASIC, 1, "stock_sector_memberships", "updated_at"),
@@ -611,7 +602,6 @@ _RECOMMENDED_PRIORITY: tuple[str, ...] = (
     "sync_stock_fund_flows", "sync_sector_fund_flows",
     "sync_stock_hot_ranks",
     "sync_sector_period_scores",
-    "refresh_market_timing_panel",
     "sync_stock_financial_quarterly", "sync_stock_financial_indicators",
     "sync_stock_business_segments_history",
     "sync_stock_lhb_records", "sync_stock_notices",
@@ -694,6 +684,8 @@ RETIRED_DEFAULT_JOB_IDS = {
     "w2s_live_scan_tick",
     "erbo_eod_finalize",
     "erbo_live_scan_tick",
+    # 2026-12-01 删:大盘择时功能下线
+    "refresh_market_timing_panel",
 }
 
 DEFAULT_BATCH_SCHEDULES: list[dict[str, Any]] = [
@@ -765,7 +757,6 @@ DEFAULT_BATCH_SCHEDULES: list[dict[str, Any]] = [
             "sync_sector_members",
             "sync_stock_sector_memberships",
             "sync_limit_up_pool_snapshots",
-            "refresh_market_timing_panel",
         ],
     },
     {
@@ -2324,25 +2315,6 @@ class DataSyncRunner:
         rows_written = _upsert_stock_lhb_records(items)
         return {"rows_read": len(items), "rows_written": rows_written}
 
-    def _run_refresh_market_timing_panel(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Materialize the expensive timing panel in the scheduler worker."""
-
-        from alphaagent.server.services.market_timing.panel import refresh_market_timing_panel
-
-        self._report_progress("预计算大盘择时", current=0, total=1)
-        with session_scope() as session:
-            panel = refresh_market_timing_panel(
-                session,
-                schema,
-                force_refresh=bool(params.get("force_refresh", False)),
-            )
-        self._report_progress("预计算大盘择时", current=1, total=1)
-        return {
-            "rows_read": 0,
-            "rows_written": 1,
-            "message": f"sample_range={panel.get('sample_range')}",
-        }
-
     def _run_sync_sector_period_scores(self, params: dict[str, Any]) -> dict[str, Any]:
         raw_periods = params.get("periods", ["20d"])
         periods = [raw_periods] if isinstance(raw_periods, str) else list(raw_periods)
@@ -2648,7 +2620,6 @@ JOB_RUNNERS: dict[str, str] = {
     "sync_sector_daily_bars": "_run_sync_sector_daily_bars",
     "sync_sector_fund_flows": "_run_sync_sector_fund_flows",
     "sync_sector_period_scores": "_run_sync_sector_period_scores",
-    "refresh_market_timing_panel": "_run_refresh_market_timing_panel",
     "sync_stock_fund_flows": "_run_sync_stock_fund_flows",
     "sync_stock_hot_ranks": "_run_sync_stock_hot_ranks",
     "sync_stock_lhb_records": "_run_sync_stock_lhb_records",
@@ -3262,8 +3233,6 @@ def _schedule_batch_params(row: dict[str, Any], action: str, job_ids: list[str])
             "sector_types": ["concept", "theme"],
             "skip_complete_session": True,
         }
-    if is_eod_schedule and "refresh_market_timing_panel" in job_ids:
-        job_params["refresh_market_timing_panel"] = {"force_refresh": True}
     for job_id in (
         "sync_sector_period_scores",
         "sync_sector_members",

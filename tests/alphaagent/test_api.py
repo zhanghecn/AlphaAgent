@@ -25,7 +25,6 @@ def test_api_expensive_startup_warmups_are_opt_in(monkeypatch) -> None:
         market_timeout_seconds=8.0,
         startup_data_sync_scheduler=True,
         startup_market_cache_warmup=False,
-        startup_intraday_refresher=False,
     )
     monkeypatch.setattr(main_module, "get_settings", lambda: settings)
     monkeypatch.setattr(
@@ -39,24 +38,15 @@ def test_api_expensive_startup_warmups_are_opt_in(monkeypatch) -> None:
         "start_market_cache_warmup",
         lambda **_kwargs: calls.append("market_cache"),
     )
-    monkeypatch.setattr(
-        main_module,
-        "start_intraday_refresher",
-        lambda: calls.append("intraday_refresher"),
-    )
 
     with TestClient(main_module.create_app()):
         pass
     assert calls == []
 
     settings.startup_market_cache_warmup = True
-    settings.startup_intraday_refresher = True
     with TestClient(main_module.create_app()):
         pass
-    assert calls == [
-        "market_cache",
-        "intraday_refresher",
-    ]
+    assert calls == ["market_cache"]
 
 
 def test_api_can_delegate_data_sync_scheduler(monkeypatch) -> None:
@@ -66,7 +56,6 @@ def test_api_can_delegate_data_sync_scheduler(monkeypatch) -> None:
         market_timeout_seconds=8.0,
         startup_data_sync_scheduler=False,
         startup_market_cache_warmup=False,
-        startup_intraday_refresher=False,
     )
     monkeypatch.setattr(main_module, "get_settings", lambda: settings)
     monkeypatch.setattr(

@@ -87,7 +87,6 @@ class CoverageSnapshot:
     concept_membership: DatasetCoverage
     security_status: DatasetCoverage
     candidate_minutes: PairCoverage
-    market_timing: DatasetCoverage
     supporting: tuple[tuple[str, DatasetCoverage], ...] = field(default_factory=tuple)
 
     def as_dict(self) -> dict[str, Any]:
@@ -98,7 +97,6 @@ class CoverageSnapshot:
             "concept_membership": self.concept_membership.as_dict(),
             "security_status": self.security_status.as_dict(),
             "candidate_minutes": self.candidate_minutes.as_dict(),
-            "market_timing": self.market_timing.as_dict(),
             "supporting": {
                 name: coverage.as_dict() for name, coverage in self.supporting
             },

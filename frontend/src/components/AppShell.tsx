@@ -6,7 +6,6 @@ import {
   LayoutDashboard,
   History,
   TrendingUp,
-  Crosshair,
   ChevronLeft,
   ChevronRight,
   Sun,
@@ -34,7 +33,6 @@ const WECHAT_ID = "ZH2258670606";
 
 const NAV_ITEMS = [
   { to: "/", label: "今日市场", icon: LayoutDashboard },
-  { to: "/market", label: "大盘择时", icon: Crosshair },
   { to: "/mainline", label: "概念主线", icon: History },
   { to: "/short-term", label: "短线研究", icon: Flame },
   { to: "/lianban", label: "连板复盘", icon: Layers },

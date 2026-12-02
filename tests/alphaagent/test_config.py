@@ -13,12 +13,9 @@ def test_expensive_startup_warmups_are_opt_in() -> None:
         _env_file=None,
         ALPHAAGENT_STARTUP_DATA_SYNC_SCHEDULER="false",
         ALPHAAGENT_STARTUP_MARKET_CACHE_WARMUP="true",
-        ALPHAAGENT_STARTUP_INTRADAY_REFRESHER="true",
     )
 
     assert default.startup_data_sync_scheduler is True
     assert default.startup_market_cache_warmup is False
-    assert default.startup_intraday_refresher is False
     assert enabled.startup_data_sync_scheduler is False
     assert enabled.startup_market_cache_warmup is True
-    assert enabled.startup_intraday_refresher is True

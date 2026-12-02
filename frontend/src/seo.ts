@@ -26,13 +26,6 @@ const indexablePages: Record<string, PageSeo> = {
     canonicalPath: "/stocks",
     indexable: true,
   },
-  "/market": {
-    title: "A股市场时机与择时分析 | AlphaAgent",
-    description: "结合市场状态、资金情绪与量化指标观察 A 股市场时机，为投研决策提供结构化参考。",
-    keywords: "A股择时,市场情绪,市场分析," + defaultKeywords,
-    canonicalPath: "/market",
-    indexable: true,
-  },
   "/mainline": {
     title: "A股主线与板块轮动复盘 | AlphaAgent",
     description: "追踪 A 股市场主线、板块热度与资金流向，辅助识别题材轮动和阶段性强势方向。",

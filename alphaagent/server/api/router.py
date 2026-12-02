@@ -16,7 +16,6 @@ from alphaagent.server.api.high_relay import router as high_relay_router
 from alphaagent.server.api.first_relay import router as first_relay_router
 from alphaagent.server.api.fanbao import router as fanbao_router
 from alphaagent.server.api.market import router as market_router
-from alphaagent.server.api.market_timing import router as market_timing_router
 from alphaagent.server.api.research_graphs import router as research_graphs_router
 from alphaagent.server.api.research_sectors import router as research_sectors_router
 from alphaagent.server.api.research_stocks import router as research_stocks_router
@@ -35,7 +34,6 @@ api_router.include_router(data_status_router)
 api_router.include_router(data_sources_router)
 api_router.include_router(data_sync_router)
 api_router.include_router(market_router)
-api_router.include_router(market_timing_router)
 api_router.include_router(mainline_replay_router)
 api_router.include_router(first_board_router)
 api_router.include_router(lianban_router)

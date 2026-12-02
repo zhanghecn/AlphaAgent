@@ -47,7 +47,6 @@ const JOB_LABELS: Record<string, string> = {
   sync_sector_fund_flows: "板块资金流",
   sync_stock_hot_ranks: "人气榜",
   sync_sector_period_scores: "板块评分",
-  refresh_market_timing_panel: "大盘择时面板",
   sync_stock_financial_quarterly: "季报",
   sync_stock_financial_indicators: "财务指标",
   sync_stock_lhb_records: "龙虎榜",

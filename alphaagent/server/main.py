@@ -14,7 +14,6 @@ from alphaagent.server.core.config import get_settings
 from alphaagent.server.services.data_sync import ensure_sync_schema, start_data_sync_scheduler
 from alphaagent.market.cache import configure_market_cache
 from alphaagent.market.warmup import start_market_cache_warmup
-from alphaagent.server.services.market_timing.panel import start_intraday_refresher
 
 # 运维钩子:段错误等致命信号 dump 全线程栈;docker kill -USR1 <pid> 主动 dump。
 faulthandler.enable(all_threads=True)
@@ -41,8 +40,6 @@ def create_app() -> FastAPI:
             pass
         if settings.startup_market_cache_warmup:
             start_market_cache_warmup(timeout=settings.market_timeout_seconds)
-        if settings.startup_intraday_refresher:
-            start_intraday_refresher()
         yield
 
     app = FastAPI(title="AlphaAgent API", version="0.1.0", lifespan=lifespan)

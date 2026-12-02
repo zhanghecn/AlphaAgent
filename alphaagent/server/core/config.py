@@ -36,10 +36,6 @@ class Settings(BaseSettings):
         default=False,
         alias="ALPHAAGENT_STARTUP_MARKET_CACHE_WARMUP",
     )
-    startup_intraday_refresher: bool = Field(
-        default=False,
-        alias="ALPHAAGENT_STARTUP_INTRADAY_REFRESHER",
-    )
     tushare_token: str = Field(default="", alias="TUSHARE_TOKEN")
     tushare_api_url: str = Field(default="https://api.tushare.pro", alias="TUSHARE_API_URL")
     tushare_timeout_seconds: float = Field(default=12.0, alias="TUSHARE_TIMEOUT_SECONDS")

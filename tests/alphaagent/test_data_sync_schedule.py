@@ -910,9 +910,6 @@ def test_eod_schedule_passes_incremental_concept_index_params() -> None:
                 "max_symbols": 50,
                 "max_workers": 4,
             },
-            "refresh_market_timing_panel": {
-                "force_refresh": True,
-            },
             "sync_sector_daily_bars": {
                 "limit": 30,
                 "sector_types": ["concept", "theme"],

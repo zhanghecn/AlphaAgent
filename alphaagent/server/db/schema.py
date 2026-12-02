@@ -1704,14 +1704,6 @@ Index(
     fbb_quiz_questions.c.month,
 )
 
-market_timing_panel = Table(
-    "market_timing_panel",
-    metadata,
-    Column("id", Integer, primary_key=True),  # 固定为 1: 单行存最新预计算面板
-    Column("panel", JSONB, nullable=False),
-    Column("computed_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-)
-
 # 情绪周期完整日线曲线。盘后基于完整股票日线预计算，页面只读该单行缓存，
 # 避免首次打开主线页对全市场日线重复执行多层窗口计算。
 mainline_sentiment_history = Table(

@@ -49,23 +49,8 @@ LEGACY_TABLES = {
     "simulation_trades",
     "simulation_positions",
     "risk_events",
+    "market_timing_panel",
 }
-
-
-def test_market_timing_imports_do_not_use_quant_namespace() -> None:
-    roots = [
-        PROJECT_ROOT / "alphaagent/server/api/market_timing.py",
-        PROJECT_ROOT / "alphaagent/server/main.py",
-        PROJECT_ROOT / "alphaagent/server/services/market_context.py",
-        PROJECT_ROOT / "alphaagent/server/services/market_timing",
-    ]
-    sources: list[str] = []
-    for root in roots:
-        paths = [root] if root.is_file() else sorted(root.rglob("*.py"))
-        sources.extend(path.read_text() for path in paths)
-
-    assert sources
-    assert "services.quant" not in "\n".join(sources)
 
 
 def test_legacy_product_routes_are_absent() -> None:
@@ -87,7 +72,8 @@ def test_preserved_research_routes_remain() -> None:
     assert not any(path.startswith("/api/qianlong") for path in paths)
     assert not any(path.startswith("/api/weak-to-strong") for path in paths)
     assert not any(path.startswith("/api/erbo") for path in paths)
-    assert any(path.startswith("/api/market-timing") for path in paths)
+    # 2026-12-01 大盘择时下线:页面、API、定时任务一并摘除
+    assert not any(path.startswith("/api/market-timing") for path in paths)
     assert any(path.startswith("/api/mainline-replay") for path in paths)
 
 

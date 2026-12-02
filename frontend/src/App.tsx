@@ -18,7 +18,6 @@ const MarketOverviewPage = lazy(() => import("@/pages/MarketOverviewPage").then(
 const StocksPage = lazy(() => import("@/pages/StocksPage").then((m) => ({ default: m.StocksPage })));
 const StockDetailPage = lazy(() => import("@/pages/StockDetailPage").then((m) => ({ default: m.StockDetailPage })));
 const IndexDetailPage = lazy(() => import("@/pages/IndexDetailPage").then((m) => ({ default: m.IndexDetailPage })));
-const MarketTimingPage = lazy(() => import("@/pages/MarketTimingPage").then((m) => ({ default: m.MarketTimingPage })));
 const SectorsPage = lazy(() => import("@/pages/SectorsPage").then((m) => ({ default: m.SectorsPage })));
 const MainlineReplayPage = lazy(() => import("@/pages/MainlineReplayPage"));
 const ShortTermResearchPage = lazy(() => import("@/pages/ShortTermResearchPage").then((m) => ({ default: m.ShortTermResearchPage })));
@@ -73,7 +72,6 @@ export default function App() {
                       <Route path="/stocks" element={<StocksPage />} />
                       <Route path="/stocks/:vtSymbol" element={<StockDetailPage />} />
                       <Route path="/indices/:key" element={<IndexDetailPage />} />
-                      <Route path="/market" element={<MarketTimingPage />} />
                       <Route path="/chain" element={<Navigate to="/mainline" replace />} />
                       <Route path="/mainline" element={<MainlineReplayPage />} />
                       <Route path="/short-term" element={<ShortTermResearchPage />} />
@@ -88,6 +86,7 @@ export default function App() {
                         }
                       />
                       {/* Legacy routes */}
+                      <Route path="/market" element={<Navigate to="/" replace />} />
                       <Route path="/sectors" element={<SectorsPage />} />
                       <Route
                         path="/data-sync"
