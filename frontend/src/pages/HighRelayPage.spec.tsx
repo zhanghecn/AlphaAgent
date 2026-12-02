@@ -527,7 +527,7 @@ describe("HprLedgerView", () => {
         />,
       ),
     );
-    expect(html).toContain("持仓中");
+    expect(html).toContain("仓位占用");
     expect(html).toContain("opacity-50");
     expect(html).toContain("</span> 1笔 · 胜100% · 均+5.00%");  // 点汇总跳过 overlap 笔
   });

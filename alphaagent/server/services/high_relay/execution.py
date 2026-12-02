@@ -1,7 +1,8 @@
-"""高位接力统一成交:所有口诀只负责候选,同一天第一个真实触板者买入。
+"""高位接力统一成交:所有口诀只负责候选,同日候选按今开%取前二等权买入。
 
-同一股票的多口诀归属仍在 contracts.dyn_take_point;不同股票跨日不互斥,
-同票持仓未退出时不重复买。历史缺首触时间或最早时间并列时不猜顺序、不按代码排名。
+同一股票的多口诀归属仍在 contracts.dyn_take_point。v7.46 全释放门槛:
+任何持仓未完全释放(含尾盘卖出日当天——竞价买入时旧仓还没卖)时,当日
+所有候选不买;仓位清零后才开新篮子,同票持仓重叠被该门槛涵盖。
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ SKIPPED_LATER = "skipped_later"
 SKIPPED_TIMING = "skipped_timing"
 SKIPPED_NOT_SELECTED = "not_selected"
 SKIPPED_SOLE_ONLY = "skipped_sole_only"
+SKIPPED_CAPITAL = "skipped_capital"
 BASKET_MAX = 2
 
 
@@ -137,16 +139,17 @@ def _open_pct_value(value: object) -> float:
 def basket_replay(trades: pd.DataFrame, max_per_day: int = BASKET_MAX,
                   sole_only_points: set[str] | None = None,
                   ) -> tuple[pd.DataFrame, dict[object, str]]:
-    """同日多候选按今开%取前 N 只等权买入(默认 N=2)。
+    """同日多候选按今开%取前 N 只等权买入(默认 N=2),全释放门槛管开仓。
 
     这是 v7.43 的成交模型:不再依赖首触时刻,完全由日线 买入开盘% 决定。
     v7.44:sole_only_points 里的点(目前 S1)只在当日独占时出手——当天只要
     还有别的候选,就不让它占前二篮子的半仓,避免稀释更强候选。
+    v7.46:全释放门槛——任何仓位未完全释放(退出日 >= 当日;尾盘卖出日当天
+    竞价时旧仓仍占用)则当日所有候选不买,标 skipped_capital;仓位清零后才
+    开新篮子。同票持仓重叠被该门槛涵盖,不再单独出现。
     - 同日候选按今开%降序、代码升序稳定排序,取前 N;只有 1 只时满仓;
     - 每只权重 = 1/当日入选数,组合日收益 = 各票 E3% 的加权平均;
-    - 同一只股票 E3 持仓未退出前不重复买;不同股票跨日不互斥;
-    - 未入选候选标 not_selected,持仓中的标 skipped_holding,
-      被独占门排除的标 skipped_sole_only。
+    - 未入选候选标 not_selected,被独占门排除的标 skipped_sole_only。
     """
     sole_only_points = sole_only_points or set()
     if not len(trades):
@@ -158,22 +161,22 @@ def basket_replay(trades: pd.DataFrame, max_per_day: int = BASKET_MAX,
     last_exit: dict[str, pd.Timestamp] = {}
     cap = max(1, int(max_per_day))
     for day, group in work.groupby("_buy_dt", sort=True):
+        # v7.46 全释放门槛:任何仓位退出日 >= 当日(竞价时未卖完)则当日不开新仓
+        positions_open = any(exit_day >= day for exit_day in last_exit.values())
         available: list[tuple[object, pd.Series]] = []
         has_other = any(
             str(row.get("方案点") or "") not in sole_only_points
             for _, row in group.iterrows()
         )
         for idx, row in group.iterrows():
+            if positions_open:
+                decisions[idx] = SKIPPED_CAPITAL
+                continue
             point = str(row.get("方案点") or "")
             if sole_only_points and point in sole_only_points and has_other:
                 decisions[idx] = SKIPPED_SOLE_ONLY
                 continue
-            code = str(row["代码"])
-            prior_exit = last_exit.get(code)
-            if prior_exit is not None and day <= prior_exit:
-                decisions[idx] = SKIPPED_HOLDING
-            else:
-                available.append((idx, row))
+            available.append((idx, row))
         if not available:
             continue
         available.sort(key=lambda item: (

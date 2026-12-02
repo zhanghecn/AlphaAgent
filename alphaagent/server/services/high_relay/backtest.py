@@ -110,7 +110,10 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
                     "只有1只时满仓;头部成绩=日篮(n=成交天数),分口诀明细=入选票逐笔。"
                     "v7.44:S1只在当日独占时出手,有其它候选时让位,避免半仓稀释更强候选。"
                     "v7.45:全景核对(先放宽看数据再收窄)后四处边界修正——A1平开今开上界6→5.5、"
-                    "K4一板平开今开下界0→2、K5二板开上界3→3.25、C3三换手下界3→2.75;均为剔亏或双笔独立正收益。"),
+                    "K4一板平开今开下界0→2、K5二板开上界3→3.25、C3三换手下界3→2.75;均为剔亏或双笔独立正收益。"
+                    "v7.46:全释放门槛(主人拍板「更真实」)——任何仓位未完全释放(含尾盘卖出日当天,竞价时"
+                    "旧仓仍占用)不开新仓,当日候选标仓位占用;交割单带仓位占用灰行可对账;"
+                    "统一账本233→164天/+2784.2→+2090.3,日均11.95→12.75,胜率79.8→80.5,被挡75笔+696.3。"),
         "group4_labels": contracts.GROUP4_LABELS,
         "point_labels": contracts.POINT_LABELS,
         "point_levels": contracts.POINT_LEVELS,
@@ -254,20 +257,28 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         **{pk: _yearly(done_all[done_all["方案点"] == pk]) for pk in contracts.POINT_KEYS},
         **{k: _yearly(done_all[done_all["弱口诀"] == k]) for k in contracts.WEAK_POINT_KEYS},
     }
-    payload["dyn_ledger_days"] = _ledger_days(executed, touch_map)
+    # v7.46 交割单带"仓位占用"参考行:被全释放门槛挡掉的候选也按日显示
+    # (overlap=True 灰行、weight=None、不进日篮收益),与成交行同源可对账。
+    blocked_idx = [idx for idx, s in decisions.items() if s == execution.SKIPPED_CAPITAL]
+    blocked = combined_candidates.loc[blocked_idx].copy() if blocked_idx \
+        else combined_candidates.iloc[0:0].copy()
+    blocked["weight"] = np.nan
+    blocked["同票持仓重叠"] = True
+    payload["dyn_ledger_days"] = _ledger_days(
+        pd.concat([executed, blocked], ignore_index=False), touch_map)
     touch_days = sorted({day for _, day in touch_map})
     payload["execution_coverage"] = {
-        "mode": "basket_top2_open",
+        "mode": "basket_top2_all_release",
         "candidate_n": int(len(combined_candidates)),
         "selected_trades": int(len(executed)),
         "selected_days": int(executed["买入日"].nunique()) if len(executed) else 0,
         "max_per_day": int(execution.BASKET_MAX),
-        "skipped_holding": sum(s == execution.SKIPPED_HOLDING for s in decisions.values()),
+        "skipped_capital": sum(s == execution.SKIPPED_CAPITAL for s in decisions.values()),
         "skipped_sole_only": sum(s == execution.SKIPPED_SOLE_ONLY for s in decisions.values()),
         "not_selected": sum(s == execution.SKIPPED_NOT_SELECTED for s in decisions.values()),
         "touch_from": touch_days[0].isoformat() if touch_days else None,
         "touch_to": touch_days[-1].isoformat() if touch_days else None,
-        "note": "同日候选按今开%取前2只等权(各1/2),只有1只时满仓;S1只在独占日出手,有其它候选时让位;同票持仓未退不重复;完全由日线决定,不依赖首触时刻",
+        "note": "同日候选按今开%取前2只等权(各1/2),只有1只时满仓;S1只在独占日出手,有其它候选时让位;任何仓位未完全释放(含尾盘卖出日当天)不开新仓,当日候选标仓位占用;完全由日线决定,不依赖首触时刻",
     }
     if bars is not None:
         payload["pose_cases"] = _pose_cases(E, bars)
@@ -933,10 +944,12 @@ def _ledger_days(trades: pd.DataFrame, touch_map: dict | None = None) -> list[di
             "exit_price": _sr(r["E3退出价"], 3),
             "exit_reason": r["E3原因"],
             "ret_pct": _sr(r["E3%"], 2),
-            "weight": _sr(r.get("weight"), 2) if r.get("weight") is not None else 1.0,
+            "weight": None if bool(r["同票持仓重叠"]) else (
+                _sr(r.get("weight"), 2) if r.get("weight") is not None else 1.0),
             "weighted_ret_pct": (
-                round(float(r.get("weight") or 0.0) * float(r["E3%"]), 2)
-                if pd.notna(r["E3%"]) else None
+                round(float(r.get("weight")) * float(r["E3%"]), 2)
+                if pd.notna(r["E3%"]) and pd.notna(r.get("weight"))
+                and not bool(r["同票持仓重叠"]) else None
             ),
             "touch": touch_map.get((str(r["代码"]), r["entry_day"])),
             "overlap": bool(r["同票持仓重叠"]),

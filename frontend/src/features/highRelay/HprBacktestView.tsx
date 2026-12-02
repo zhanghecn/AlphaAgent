@@ -172,7 +172,7 @@ export function HprBacktestView({
         <p className="mt-2 text-xs text-muted-foreground">
           跨日不同股票可以并行,「1万连乘」只是理论参考,不是可执行的全仓净值;
           「每天固定1万」=每个成交日固定一份的日篮收益相加。同日候选按今开%取前2只等权
-          (各1/2,只有1只时满仓),同票未卖不重复买;逐笔(含各票权重)见「历史交割单」页。
+          (各1/2,只有1只时满仓),持仓未完全释放不开新仓;逐笔(含各票权重)见「历史交割单」页。
         </p>
       </section>
 
@@ -219,7 +219,7 @@ export function HprBacktestView({
             </div>
             <div className="text-xs text-muted-foreground">
               普通口诀按月切组,通用组与奇兵常开;同日候选按今开%取前2只等权(各1/2,1只满仓),
-              跨日不同股票不互斥,同票未卖不重复。日篮收益=各票 E3% 按权重加权平均。
+              任何仓位未完全释放(含尾盘卖出日当天)不开新仓。日篮收益=各票 E3% 按权重加权平均。
               不含奇兵的同口径对照为 {report.summary["dyn_without_qibing"]?.n ?? 0}天·均
               {formatPct(report.summary["dyn_without_qibing"]?.e3_pct ?? 0)}。
             </div>
@@ -227,7 +227,7 @@ export function HprBacktestView({
               <div className="mt-1 text-[11px] text-muted-foreground">
                 {report.execution_coverage.candidate_n} 个候选 → 入篮 {report.execution_coverage.selected_trades} 只 /
                 {report.execution_coverage.selected_days} 天;同日最多 {report.execution_coverage.max_per_day} 只,
-                未入选 {report.execution_coverage.not_selected} / 持仓中 {report.execution_coverage.skipped_holding} /
+                未入选 {report.execution_coverage.not_selected} / 仓位占用 {report.execution_coverage.skipped_capital} /
                 S1让位 {report.execution_coverage.skipped_sole_only}。
                 {report.execution_coverage.note}
               </div>

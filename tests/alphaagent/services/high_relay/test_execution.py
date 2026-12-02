@@ -122,16 +122,23 @@ def test_basket_single_candidate_gets_full_weight():
     assert out["weight"].tolist() == [1.0]
 
 
-def test_basket_excludes_same_stock_held_from_prior_trade():
+def test_basket_blocks_all_candidates_while_position_open():
+    """v7.46 全释放门槛:仓位未释放时当日所有候选不买,释放后才开新篮子。"""
     trades = pd.DataFrame([
         {**_trade("A", "2024-08-01", "2024-08-05", "B1"), "买入开盘%": 3.0},
         {**_trade("A", "2024-08-02", "2024-08-06", "S1"), "买入开盘%": 9.0},
         {**_trade("B", "2024-08-02", "2024-08-06", "C2"), "买入开盘%": 1.0},
+        {**_trade("C", "2024-08-05", "2024-08-06", "C2"), "买入开盘%": 2.0},
+        {**_trade("D", "2024-08-06", "2024-08-07", "A2"), "买入开盘%": 5.0},
     ])
     out, decisions = execution.basket_replay(trades)
-    assert out["代码"].tolist() == ["A", "B"]
-    assert decisions[1] == execution.SKIPPED_HOLDING
-    assert decisions[2] == execution.ENTERED
+    # 08-02/08-05 被 A 的持仓挡住(尾盘卖出日当天竞价时旧仓仍在);08-06 起重新开仓
+    assert out["代码"].tolist() == ["A", "D"]
+    assert decisions[0] == execution.ENTERED
+    assert decisions[1] == execution.SKIPPED_CAPITAL
+    assert decisions[2] == execution.SKIPPED_CAPITAL
+    assert decisions[3] == execution.SKIPPED_CAPITAL
+    assert decisions[4] == execution.ENTERED
 
 
 def test_basket_puts_missing_open_pct_last():

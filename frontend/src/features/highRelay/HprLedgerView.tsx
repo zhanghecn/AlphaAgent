@@ -95,7 +95,7 @@ export function HprLedgerView({
     <section aria-label="高位接力历史交割单" className="rounded-lg border">
       <div className="border-b px-4 py-2 text-xs text-muted-foreground">
         回测模拟口径(非实盘):<span className="text-foreground">动态口诀组纪律——每月自动切换启用组(近一年哪组赚得多用哪组),当月未启用组的命中不成交</span>(2020-01~07 双开期两组都出手/2020-08~2023-08 弱市组 K 系/2023-09 起强市组八条)
-        ;同日候选按今开%取前2只等权买入(各1/2,只有1只时满仓),S1 只在独占日出手、有其它候选时让位,买入价=涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同日按今开%选前二,不再依赖首触时刻,不同股票跨日不互斥,同一只股票未卖出时不重复买。主回测只列入选成交,实时前推成交随产品上线逐日沉淀。
+        ;同日候选按今开%取前2只等权买入(各1/2,只有1只时满仓),S1 只在独占日出手、有其它候选时让位,买入价=涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同日按今开%选前二,不再依赖首触时刻;任何仓位未完全释放(含尾盘卖出日当天)不开新仓,当日候选标「仓位占用」灰行仅供参考。主回测只列入选成交,实时前推成交随产品上线逐日沉淀。
       </div>
       <div className="border-b px-4 py-2 text-[11px] text-muted-foreground">
         日篮收益 = Σ(仓位 × 个股 E3);例如 50%×+9.00% + 50%×+17.14% = +13.07%。
@@ -201,7 +201,8 @@ export function HprLedgerView({
 }
 
 function weightLabel(trades: HprLedgerTrade[]): string {
-  const weights = [...new Set(trades.map((t) => t.weight ?? 1))].sort((a, b) => b - a);
+  const executed = trades.filter((t) => !t.overlap && t.weight != null);
+  const weights = [...new Set(executed.map((t) => t.weight as number))].sort((a, b) => b - a);
   if (weights.length === 1) {
     return weights[0] === 1 ? "满仓" : `各${Math.round(weights[0] * 100)}%`;
   }
@@ -223,14 +224,14 @@ function LedgerRow({ trade }: { trade: HprLedgerTrade }) {
           </span>
         ) : null}
         {trade.overlap ? (
-          <span className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground" title="前一笔尚未退出(T+1+一票一份),真实买不进">
-            持仓中
+          <span className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground" title="仓位未完全释放(含尾盘卖出日当天),当日不开新仓;收益仅作参考">
+            仓位占用
           </span>
         ) : null}
       </td>
       <td className="px-3 py-2 text-xs text-muted-foreground">{trade.group4}</td>
       <td className="px-3 py-2 text-right font-mono tabular-nums text-xs text-muted-foreground">
-        {Math.round((trade.weight ?? 1) * 100)}%
+        {trade.weight == null ? "—" : `${Math.round(trade.weight * 100)}%`}
       </td>
       <td className={cn("px-3 py-2 text-right font-mono tabular-nums", tone(trade.auction_pct))}>
         {trade.auction_pct == null ? "--" : formatPct(trade.auction_pct)}

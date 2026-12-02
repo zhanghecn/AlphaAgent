@@ -252,12 +252,12 @@ export interface HprBacktestReport {
   /** v7.5 未启用时代参考层(全量命中)——实盘无成交的格子灰字显示 */
   ref_point_yearly?: Record<string, ({ year: string } & HprStats)[]>;
   execution_coverage?: {
-    mode: "basket_top2_open";
+    mode: "basket_top2_all_release";
     candidate_n: number;
     selected_trades: number;
     selected_days: number;
     max_per_day: number;
-    skipped_holding: number;
+    skipped_capital: number;
     skipped_sole_only: number;
     not_selected: number;
     touch_from: string | null;
@@ -316,7 +316,7 @@ export interface HprLedgerTrade {
   weighted_ret_pct?: number | null;
   /** 首触板15分钟K周期末刻(仅参考,不再参与成交判定) */
   touch: string | null;
-  /** 同票持仓重叠(v6.1):前笔 E3 未退真实买不进,行保留展示但不进收益汇总 */
+  /** 未成交行(v7.46 仓位占用/同票重叠):行保留展示、weight=null、不进收益汇总 */
   overlap?: boolean;
 }
 
