@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -19,10 +19,12 @@ LIMIT = 1.10
 
 
 @pytest.fixture(autouse=True)
-def _clear_month_cache():
+def _clear_caches():
     sentiment._MONTH_CACHE.clear()
+    sentiment._DAY_CACHE.clear()
     yield
     sentiment._MONTH_CACHE.clear()
+    sentiment._DAY_CACHE.clear()
 
 
 def _limit_closes(start: float, count: int) -> list[float]:
@@ -268,6 +270,51 @@ def test_month_sentiment_lists_every_trading_day_and_caches(monkeypatch, window:
 
     again = sentiment.month_sentiment("2024-01")
     assert again == out and calls["short"] == 1 and calls["window"] == 1   # 命中缓存不重算
+
+
+def test_month_summary_warms_day_cache_for_stepping_through_days(monkeypatch, window: pd.DataFrame) -> None:
+    """月度条算完 → 当月每天的逐票梯队进单日缓存,逐日翻看不再打库;且与单日接口逐项一致。"""
+    monkeypatch.setattr(sentiment, "get_engine", lambda: None)
+    pre = pd.to_datetime(["2023-12-27", "2023-12-28", "2023-12-29"])
+    short = pd.concat([
+        window.loc[window["trade_date"] <= TODAY, ["vt_symbol", "trade_date", "close_price"]],
+        pd.DataFrame({"vt_symbol": "A", "trade_date": pre.append(DAYS[:9]), "close_price": 10.0}),
+    ], ignore_index=True)
+    calls: dict[str, int] = {"short": 0, "window": 0}
+
+    def fake_short(engine, start, end):
+        calls["short"] += 1
+        return short[(short["trade_date"] >= start) & (short["trade_date"] <= end)]
+
+    def fake_window(engine, symbols, start, end):
+        calls["window"] += 1
+        return window[window["vt_symbol"].isin(symbols)]
+
+    monkeypatch.setattr(sentiment, "_load_short_bars", fake_short)
+    monkeypatch.setattr(sentiment, "_load_window_bars", fake_window)
+    universe = pd.DataFrame({"vt_symbol": ["A", "B", "C", "D", "E"],
+                             "name": ["甲", "乙", "丙", "丁", "戊"]})
+    monkeypatch.setattr(pool_mod, "load_universe", lambda engine: universe)
+
+    direct = sentiment.day_sentiment(TODAY.date())            # 先单独算一次,留作对照
+    assert calls == {"short": 1, "window": 1}
+    sentiment._DAY_CACHE.clear()
+    calls.update(short=0, window=0)
+
+    sentiment.month_sentiment("2024-01")
+    assert calls == {"short": 1, "window": 1}
+    calls.update(short=0, window=0)
+    for day in DAYS:
+        assert sentiment.day_sentiment(day.date())["status"] == "ok"
+    assert calls == {"short": 0, "window": 0}                 # 整月翻看零打库
+    assert sentiment.day_sentiment(TODAY.date()) == direct    # 与单日接口逐项一致(含逐票 E3)
+
+    # 缓存时长:当月 10 分钟、往月 6 小时;非交易日的 unavailable 不进缓存
+    assert sentiment._ttl("2024-01") == sentiment._TTL_PAST_MONTH
+    assert sentiment._ttl(datetime.now(sentiment.SHANGHAI).strftime("%Y-%m")) == sentiment._TTL_CURRENT_MONTH
+    before = dict(sentiment._DAY_CACHE)
+    assert sentiment.day_sentiment((TODAY + pd.Timedelta(days=1)).date())["status"] == "unavailable"
+    assert dict(sentiment._DAY_CACHE) == before
 
 
 def test_month_sentiment_unavailable_without_bars(monkeypatch) -> None:

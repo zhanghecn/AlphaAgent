@@ -23,9 +23,10 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 import statistics
 import time
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -234,8 +235,8 @@ def _load_window_bars(engine, symbols: list[str], start: pd.Timestamp,
     )
 
 
-def day_sentiment(trade_date: date) -> dict[str, object]:
-    """某交易日的情绪快照;非交易日/日线未入库 → unavailable(前端如实提示)。"""
+def _compute_day(trade_date: date) -> dict[str, object]:
+    """某交易日的情绪快照(不带缓存);非交易日/日线未入库 → unavailable。"""
     ts = pd.Timestamp(trade_date)
     engine = get_engine()
     short = _load_short_bars(engine, ts - pd.Timedelta(days=_SHORT_CAL_DAYS), ts)
@@ -272,11 +273,50 @@ def day_sentiment(trade_date: date) -> dict[str, object]:
     }
 
 
-# ── 月度情绪条(交割单月份联动):当月每个交易日的梯队摘要,整月一次算 ──
+def day_sentiment(trade_date: date) -> dict[str, object]:
+    """某交易日的情绪快照(进程内缓存:月度摘要算过的话直接命中);非交易日/日线未入库 → unavailable。"""
+    key = trade_date.isoformat()
+    cached = _cache_get(_DAY_CACHE, key)
+    if cached is not None:
+        return cached
+    payload = _compute_day(trade_date)
+    if payload.get("status") == "ok":
+        _cache_put(_DAY_CACHE, key, payload, _DAY_CACHE_MAX)
+    return dict(payload)
 
+
+# ── 进程内缓存:单日梯队 + 月度摘要 ──
+# 线上机器比开发机慢约 3 倍(单日 1.5s、整月 6s),而历史日线的梯队结果基本不变:
+# 当月数据会随新交易日入库变化 → 10 分钟刷新;往月 → 6 小时(给日线回补留余地)。
+# 月度摘要算的时候逐日梯队已经算过一遍,顺手存进单日缓存——情绪条加载完,
+# 当月每个交易日的弹窗(逐日翻看)都秒开。
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+_DAY_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 _MONTH_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
-_MONTH_CACHE_TTL = 600.0   # 往月数据不变;当月新交易日入库后最多 10 分钟刷新
+_TTL_CURRENT_MONTH = 600.0
+_TTL_PAST_MONTH = 6 * 3600.0
+_DAY_CACHE_MAX = 400
 _MONTH_CACHE_MAX = 48
+
+
+def _ttl(month: str) -> float:
+    """缓存时长(秒):当月 10 分钟,往月 6 小时。"""
+    return _TTL_CURRENT_MONTH if month == datetime.now(SHANGHAI).strftime("%Y-%m") else _TTL_PAST_MONTH
+
+
+def _cache_get(store: dict[str, tuple[float, dict[str, object]]], key: str) -> dict[str, object] | None:
+    hit = store.get(key)
+    if hit is not None and time.monotonic() - hit[0] < _ttl(key[:7]):
+        return dict(hit[1])
+    return None
+
+
+def _cache_put(store: dict[str, tuple[float, dict[str, object]]], key: str,
+               payload: dict[str, object], cap: int) -> None:
+    if len(store) >= cap and key not in store:
+        store.pop(next(iter(store)))          # 插入序即近似 LRU(翻日是顺序访问)
+    store[key] = (time.monotonic(), payload)
 
 
 def _tag_limit_closes(short: pd.DataFrame) -> pd.DataFrame:
@@ -326,21 +366,23 @@ def _compute_month(month: str) -> dict[str, object]:
             entries, stats = [], {"mkt_lim_prev": 0}
         summary = summarize(entries)
         summary["mkt_lim_prev"] = stats["mkt_lim_prev"]
-        days.append({"trade_date": day.date().isoformat(),
-                     "prev_date": prev.date().isoformat(),
-                     "summary": summary})
+        trade_date = day.date().isoformat()
+        prev_date = prev.date().isoformat()
+        days.append({"trade_date": trade_date, "prev_date": prev_date, "summary": summary})
+        # 逐票梯队与单日接口逐项同口径(同一个 build_ladder、同样的窗口),顺手留给逐日翻看
+        _cache_put(_DAY_CACHE, trade_date,
+                   {"status": "ok", "trade_date": trade_date, "prev_date": prev_date,
+                    "caliber": CALIBER, "summary": summary, "entries": entries},
+                   _DAY_CACHE_MAX)
     return {"status": "ok", "month": month, "caliber": CALIBER, "days": days}
 
 
 def month_sentiment(month: str) -> dict[str, object]:
     """月度情绪条(进程内缓存):{"days": [{trade_date, prev_date, summary}], ...};
     无日线 → unavailable。"""
-    now = time.monotonic()
-    hit = _MONTH_CACHE.get(month)
-    if hit is not None and now - hit[0] < _MONTH_CACHE_TTL:
-        return dict(hit[1])
+    cached = _cache_get(_MONTH_CACHE, month)
+    if cached is not None:
+        return cached
     payload = _compute_month(month)
-    if len(_MONTH_CACHE) >= _MONTH_CACHE_MAX:
-        _MONTH_CACHE.pop(next(iter(_MONTH_CACHE)))
-    _MONTH_CACHE[month] = (now, payload)
+    _cache_put(_MONTH_CACHE, month, payload, _MONTH_CACHE_MAX)
     return dict(payload)
