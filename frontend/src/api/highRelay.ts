@@ -550,6 +550,96 @@ export function fetchHprRules() {
   return apiClient.get<HprRulesPayload>("/high-relay/rules");
 }
 
+// ── 情绪(交割单日头/口诀历史票买入日下钻):该交易日二接三、三接四及以上
+// (昨日收盘≥2连板)主板非ST票的竞价与全天结果,按需从日线现算,口径与池/回测同源。
+export type HprOpenBucket = "cap" | "high" | "flat" | "low" | "deep";
+
+export interface HprSentimentEntry {
+  vt_symbol: string;
+  name: string;
+  n_board: number;            // 昨日连板数(2=二接三,3=三接四,4+=更高位)
+  prev_close: number | null;
+  limit_price: number | null; // 今日涨停价
+  open_price: number | null;
+  auction_pct: number | null; // 竞价=今开÷昨收-1(与交割单竞价列同一数字)
+  open_bucket: HprOpenBucket | null;
+  cap_open: boolean | null;   // 开盘即涨停价(一字/顶格开)
+  high_pct: number | null;
+  low_pct: number | null;
+  close_pct: number | null;
+  touched: boolean | null;    // 盘中触及涨停价
+  sealed: boolean | null;     // 收盘涨停(晋级)
+  one_word: boolean | null;   // 全天一字
+  streak_today: number;       // 封板则为晋级后的连板数,否则 0
+  turnover_rate: number | null;
+  suspended: boolean;         // 当日无日线(停牌或未入库)
+  /** 收益(E3):当日触板且非全天一字时,按涨停价买入、按产品卖出纪律退出的收益%;
+   *  未触板/全天一字=打不进(null);数据尾部未走完=e3_unfinished */
+  e3_ret_pct: number | null;
+  e3_exit_date: string | null;
+  e3_exit_reason: string | null;
+  e3_unfinished: boolean;
+}
+
+export interface HprSentimentSummary {
+  n: number;
+  n2: number;
+  n3: number;
+  n4p: number;
+  suspended: number;
+  avg_auction_pct: number | null;
+  median_auction_pct: number | null;
+  avg_close_pct: number | null;
+  open_buckets: Record<HprOpenBucket, number>;
+  sealed: number;   // 封板晋级
+  broken: number;   // 炸板(触板未封)
+  failed: number;   // 断板(全天未触板)
+  max_board: number;          // 今日封板封到的最高连板数(0=梯队无一封板)
+  prev_top_board: number;     // 昨日梯队的最高连板数(对照看空间高度升降)
+  mkt_lim_prev: number;  // 昨日主板非ST涨停家数
+  e3_n: number;               // 可买且已完结的票数
+  e3_avg_pct: number | null;  // 均收益(E3):只计已完结
+  e3_win: number;             // 其中收益>0 的票数
+  e3_unfinished: number;      // 持有中(数据尾部未走完)的票数
+}
+
+export interface HprSentimentPayload {
+  status: "ok" | "unavailable";
+  trade_date: string;
+  prev_date?: string;
+  caliber?: string;
+  summary?: HprSentimentSummary;
+  entries?: HprSentimentEntry[];
+  reason?: string;
+}
+
+export function fetchHprSentiment(date: string) {
+  return apiClient.get<HprSentimentPayload>(
+    `/high-relay/sentiment?date=${encodeURIComponent(date)}`,
+  );
+}
+
+// 月度情绪条(交割单月份联动):当月每个交易日的梯队摘要,不含逐票;整月一次算,与单日口径一致。
+export interface HprSentimentDay {
+  trade_date: string;
+  prev_date: string;
+  summary: HprSentimentSummary;
+}
+
+export interface HprSentimentMonthPayload {
+  status: "ok" | "unavailable";
+  month?: string;
+  caliber?: string;
+  days?: HprSentimentDay[];
+  reason?: string;
+}
+
+export function fetchHprSentimentMonth(month: string) {
+  return apiClient.get<HprSentimentMonthPayload>(
+    `/high-relay/sentiment/month?month=${encodeURIComponent(month)}`,
+  );
+}
+
 // ── 答题训练题库(hpr-quiz):回测事件逐题物化,按月下发,前端本地判分 ──
 // 题库随回测重建整表刷新,版本串 hpr-v4.0·qN 进 localStorage key(版本变→旧进度作废)。
 // 事件范围含顶格票(今开≥9.5,月内置后,练「顶格不打」);收益=E3卖出纪律口径;K线未复权。

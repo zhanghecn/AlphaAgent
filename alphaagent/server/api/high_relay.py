@@ -106,6 +106,28 @@ def ledger(trade_date: date | None = Query(default=None, alias="date"),
             {"reason": exc.__class__.__name__}))
 
 
+@router.get("/sentiment", response_model=None)
+def sentiment(trade_date: date = Query(..., alias="date")):
+    """情绪:该交易日二接三/三接四及以上(昨日≥2连板)票的竞价与全天结果(交割单/口诀历史票下钻)。"""
+    try:
+        return ok(service.get_sentiment(trade_date))
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(status_code=503, content=fail(
+            "HPR_SENTIMENT_UNAVAILABLE", "当日情绪暂时不可用",
+            {"reason": exc.__class__.__name__}))
+
+
+@router.get("/sentiment/month", response_model=None)
+def sentiment_month(month: str = Query(..., pattern=r"^\d{4}-\d{2}$")):
+    """月度情绪条:当月每个交易日的梯队摘要(最高板/晋级率等,不含逐票);交割单月份联动。"""
+    try:
+        return ok(service.get_sentiment_month(month))
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(status_code=503, content=fail(
+            "HPR_SENTIMENT_MONTH_UNAVAILABLE", "当月情绪暂时不可用",
+            {"reason": exc.__class__.__name__}))
+
+
 @router.get("/rules", response_model=None)
 def rules():
     """规则契约:打板口诀卡九条(A1~E3,hpr-v4.0)规则 + 回避清单 + 留档 + 风险声明 + 同花顺条件。"""

@@ -15,6 +15,7 @@ from alphaagent.server.services.high_relay import (
     pool as pool_mod,
     quiz as quiz_mod,
     repository,
+    sentiment as sentiment_mod,
 )
 from alphaagent.server.services.rebuild_runtime import release_rebuild_memory
 
@@ -474,6 +475,20 @@ def get_ledger(month: str | None = None) -> dict[str, object]:
         "months": months,
         "ledger_days": days,
     }
+
+
+def get_sentiment(trade_date: date) -> dict[str, object]:
+    """情绪(交割单/口诀历史票点日期下钻):当日二接三、三接四及以上票的竞价与全天结果。
+
+    按需从日线现算(单日约 0.6s,历史不可变,不做物化);口径见 sentiment 模块。
+    """
+    return sentiment_mod.day_sentiment(trade_date)
+
+
+def get_sentiment_month(month: str) -> dict[str, object]:
+    """月度情绪条(交割单月份联动):当月每个交易日的梯队摘要,不含逐票;
+    整月一次算约 3.5s,进程内按月缓存(往月不变,当月 TTL 10 分钟)。"""
+    return sentiment_mod.month_sentiment(month)
 
 
 def _live_holdings() -> list[dict[str, object]]:

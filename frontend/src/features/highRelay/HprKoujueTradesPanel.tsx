@@ -5,19 +5,9 @@ import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
 import { LoadingState } from "@/components/LoadingState";
 import { StockIdentityLink } from "@/components/StockIdentityLink";
+import { HprSentimentModal } from "@/features/highRelay/HprSentimentModal";
+import { EXIT_REASON_LABELS } from "@/features/highRelay/exitReasons";
 import { cn, formatPct, formatPrice } from "@/lib/utils";
-
-const EXIT_REASON_LABELS: Record<string, string> = {
-  break_day_close: "炸板次日卖",
-  next_close_fail: "次日未涨停卖",
-  break_close: "断板日卖",
-  max_hold_close: "15日兜底卖",
-  d2_deep_open_sell: "D+2深开竞价卖",
-  limit_down_defer: "跌停顺延·尾盘卖",
-  limit_down_locked: "跌停锁死·15日兜底",
-  weak_open_auction: "8板弱开·竞价卖",
-  intraday_break: "盘中破-8%·立马卖",
-};
 
 const DYN_STATE_LABELS: Record<string, string> = {
   weak: "弱市月",
@@ -117,6 +107,8 @@ export function HprKoujueTradesPanel({
   const [year, setYear] = useState("all");
   const [scope, setScope] = useState<KoujueTradeScope>("all");
   const [keyword, setKeyword] = useState("");
+  // 继续点买入日 → 当日情绪(该票在梯队里打「本票」)
+  const [sentiment, setSentiment] = useState<{ date: string; code: string } | null>(null);   // code=""=翻日过来的,无本票
 
   // 点口诀后滚到面板顶部,避免面板在 13 行速查表下方看不见
   useEffect(() => {
@@ -299,7 +291,7 @@ export function HprKoujueTradesPanel({
               <table className="w-full min-w-[1320px] text-sm">
                 <thead className="sticky top-0 z-10 border-b bg-background text-xs text-muted-foreground">
                   <tr>
-                    <th className="px-2 py-2 text-left font-medium">买入日</th>
+                    <th className="px-2 py-2 text-left font-medium">买入日<span className="ml-1 font-normal text-muted-foreground/70">(点看情绪)</span></th>
                     <th className="px-2 py-2 text-left font-medium">股票</th>
                     <th className="px-2 py-2 text-left font-medium">分支</th>
                     <th className="px-2 py-2 text-left font-medium">组 / 板位</th>
@@ -320,6 +312,7 @@ export function HprKoujueTradesPanel({
                       key={`${t.d}-${t.code}-${t.p}-${t.s}-${i}`}
                       trade={t}
                       alwaysOn={alwaysOn}
+                      onShowSentiment={(date, code) => setSentiment({ date, code })}
                     />
                   ))}
                 </tbody>
@@ -328,6 +321,12 @@ export function HprKoujueTradesPanel({
           )}
         </>
       ) : null}
+      <HprSentimentModal
+        date={sentiment?.date ?? null}
+        highlight={sentiment?.code ? { [sentiment.code]: "本票" } : {}}
+        onClose={() => setSentiment(null)}
+        onDateChange={(date) => setSentiment({ date, code: "" })}   // 翻到别的日子不再打「本票」
+      />
     </section>
   );
 }
@@ -335,16 +334,26 @@ export function HprKoujueTradesPanel({
 function KoujueTradeRow({
   trade: t,
   alwaysOn,
+  onShowSentiment,
 }: {
   trade: HprKoujueTrade;
   alwaysOn?: string[];
+  onShowSentiment: (date: string, code: string) => void;
 }) {
   const stateLabel = DYN_STATE_LABELS[t.st] ?? t.st;
   const mode = koujueTradeMode(t, alwaysOn);
   return (
     <tr className={cn("align-top", t.ov && "opacity-60")}>
-      <td className="whitespace-nowrap px-2 py-2 font-mono text-xs tabular-nums text-muted-foreground">
-        {t.d}
+      <td className="whitespace-nowrap px-2 py-2 font-mono text-xs tabular-nums">
+        <button
+          type="button"
+          onClick={() => onShowSentiment(t.d, t.code)}
+          aria-label={`查看 ${t.d} 情绪`}
+          title="当日二接三、三接四及以上票的早盘竞价情况"
+          className="text-primary underline-offset-2 hover:underline"
+        >
+          {t.d}
+        </button>
       </td>
       <td className="min-w-[124px] px-2 py-2">
         <StockIdentityLink

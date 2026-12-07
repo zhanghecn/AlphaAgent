@@ -7,15 +7,43 @@ import { ThemeProvider } from "@/theme/ThemeProvider";
 import { ShortTermResearchPage } from "./ShortTermResearchPage";
 import { HPR_LIVE_REFRESH_INTERVAL_MS } from "./HighRelayPage";
 import { apiClient } from "@/api/client";
-import type { HprKoujueTrade, HprLivePayload, HprQuizQuestion } from "@/api/highRelay";
-import { fetchHprQuizMixed } from "@/api/highRelay";
+import type {
+  HprKoujueTrade,
+  HprLedgerTrade,
+  HprLivePayload,
+  HprQuizQuestion,
+  HprSentimentDay,
+  HprSentimentMonthPayload,
+  HprSentimentPayload,
+  HprSentimentSummary,
+} from "@/api/highRelay";
+import { fetchHprQuizMixed, fetchHprSentiment, fetchHprSentimentMonth } from "@/api/highRelay";
 import {
   filterKoujueTrades,
   HprKoujueTradesPanel,
   koujueTradeMode,
   summarizeKoujueTrades,
 } from "@/features/highRelay/HprKoujueTradesPanel";
-import { HprLedgerView } from "@/features/highRelay/HprLedgerView";
+import { basketReturn, HprLedgerView } from "@/features/highRelay/HprLedgerView";
+import {
+  boardGroupLabel,
+  boardHeight,
+  bucketLabel,
+  dayNavigation,
+  e3Label,
+  groupLadder,
+  heightTrend,
+  HprSentimentModal,
+  outcomeLabel,
+  promotionRate,
+  weekdayLabel,
+} from "@/features/highRelay/HprSentimentModal";
+import {
+  heatClass,
+  HprSentimentMonthStrip,
+  monthGrid,
+  topBoardText,
+} from "@/features/highRelay/HprSentimentMonthStrip";
 import { HprLiveView } from "@/features/highRelay/HprLiveView";
 import * as HighRelayGuide from "@/features/highRelay/HprGuideView";
 import { QuizRunner } from "@/features/highRelay/quiz/QuizRunner";
@@ -1282,5 +1310,476 @@ describe("fetchHprQuizMixed era=current 参数(v7.33)", () => {
     } finally {
       getSpy.mockRestore();
     }
+  });
+});
+
+// ── 情绪下钻(主人 2026-12-07):交割单日头 / 口诀历史票买入日 → 当日二接三、三接四及以上票的竞价 ──
+
+const SENTIMENT_DATE = "2024-03-05";
+const SENTIMENT_PAYLOAD: HprSentimentPayload = {
+  status: "ok",
+  trade_date: SENTIMENT_DATE,
+  prev_date: "2024-03-04",
+  caliber: "日线口径",
+  summary: {
+    n: 3, n2: 1, n3: 1, n4p: 1, suspended: 1,
+    avg_auction_pct: 1.67, median_auction_pct: 5.0, avg_close_pct: 3.34,
+    open_buckets: { cap: 0, high: 1, flat: 0, low: 1, deep: 0 },
+    sealed: 1, broken: 0, failed: 1, max_board: 5, prev_top_board: 4, mkt_lim_prev: 61,
+    e3_n: 1, e3_avg_pct: 21.0, e3_win: 1, e3_unfinished: 0,
+  },
+  entries: [
+    {
+      vt_symbol: "603273.SSE", name: "天元智能", n_board: 4,
+      prev_close: 20.0, limit_price: 22.0, open_price: 21.0, auction_pct: 5.0,
+      open_bucket: "high", cap_open: false, high_pct: 10.0, low_pct: 2.0,
+      close_pct: 10.0, touched: true, sealed: true, one_word: false,
+      streak_today: 5, turnover_rate: 61.56, suspended: false,
+      e3_ret_pct: 21.0, e3_exit_date: "2024-03-07", e3_exit_reason: "break_close", e3_unfinished: false,
+    },
+    {
+      vt_symbol: "603660.SSE", name: "宏柏新材", n_board: 2,
+      prev_close: 10.0, limit_price: 11.0, open_price: 9.4, auction_pct: -6.0,
+      open_bucket: "low", cap_open: false, high_pct: -4.0, low_pct: -8.0,
+      close_pct: -3.0, touched: false, sealed: false, one_word: false,
+      streak_today: 0, turnover_rate: 3.2, suspended: false,
+      e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null, e3_unfinished: false,
+    },
+    {
+      vt_symbol: "002875.SSE", name: "停牌票", n_board: 3,
+      prev_close: 10.0, limit_price: null, open_price: null, auction_pct: null,
+      open_bucket: null, cap_open: null, high_pct: null, low_pct: null,
+      close_pct: null, touched: null, sealed: null, one_word: null,
+      streak_today: 0, turnover_rate: null, suspended: true,
+      e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null, e3_unfinished: false,
+    },
+  ],
+};
+
+function renderSentiment(
+  payload: HprSentimentPayload,
+  highlight: Record<string, string> = {},
+  month: HprSentimentMonthPayload | null = null,
+) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["hprSentiment", SENTIMENT_DATE], payload);
+  if (month) client.setQueryData(["hprSentimentMonth", SENTIMENT_DATE.slice(0, 7)], month);
+  return renderToStaticMarkup(
+    <ThemeProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <HprSentimentModal
+            date={SENTIMENT_DATE}
+            highlight={highlight}
+            onClose={() => undefined}
+            onDateChange={() => undefined}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>,
+  );
+}
+
+describe("HprSentimentModal 当日情绪", () => {
+  it("日头数字:梯队家数/竞价均值中位/封板晋级率/炸板断板/竞价分布/昨日涨停", () => {
+    const html = renderSentiment(SENTIMENT_PAYLOAD);
+    expect(html).toContain("2024-03-05");
+    expect(html).toContain("周二");
+    expect(html).toContain("03-04 收盘");
+    expect(html).toContain("2 板及以上 3 只");
+    expect(html).toContain("二接三 1");
+    expect(html).toContain("三接四 1");
+    expect(html).toContain("4板+ 1");
+    expect(html).toContain("停牌/无日线 1");
+    expect(html).toContain("+1.67%");
+    expect(html).toContain("中位");
+    expect(html).toContain("+5.00%");
+    expect(html).toContain("晋级率");
+    expect(html).toContain("50%");
+    // 最高板:今日封到第几板 + 扛旗的票,对照昨日最高板看升降
+    expect(html).toContain("最高板");
+    expect(html).toContain(">今 5板</span>(天元智能)");
+    expect(html).toContain("· 昨 4板");
+    expect(html).toContain('>升</span>');
+    expect(html).toContain("61");
+    // 均收益(E3)=当日可买且已完结票的均值,只计 1 只
+    expect(html).toContain("均收益(E3)");
+    expect(html).toContain("+21.00%");
+    expect(html).toContain("(1只)");
+    expect(html).not.toContain("持有中");
+    expect(html).toContain("竞价分布:");
+    expect(html).toContain('>高开 <span class="font-mono tabular-nums text-foreground">1</span>');
+    expect(html).toContain("与交割单竞价列同口径");
+    expect(html).toContain("梯队全天平均收盘");
+  });
+
+  it("逐票行:板位/竞价/开盘档/全天结果,停牌行如实标注,打标票高亮", () => {
+    const html = renderSentiment(SENTIMENT_PAYLOAD, { "603273.SSE": "本日买入" });
+    expect(html).toContain("天元智能");
+    expect(html).toContain("封板 → 5板");
+    expect(html).toContain("+10.00%");
+    expect(html).toContain("高开");
+    expect(html).toContain("低开");
+    expect(html).toContain("炸板");
+    expect(html).toContain("断板");
+    expect(html).toContain("停牌/无日线");
+    expect(html).toContain("-6.00%");
+    expect(html).toContain("本日买入");
+    expect(html).toContain("/stocks/603273.SSE");
+    expect(html).not.toContain("本票");
+    // 「一字」只标全天一字(开=高=低=收=涨停价),顶格开后开板的不算
+    expect(html).not.toContain(">一字</span>");
+    // 按同连板高度分组:组头带板位名与组内汇总,逐票行不再重复「昨日」列
+    expect(html).toContain(">二接三</span>");
+    expect(html).toContain("昨 2 板");
+    expect(html).toContain("三接四");
+    expect(html).toContain("4接5");
+    expect(html).toContain("1 只");
+    expect(html).toContain('封板 <span class="font-mono tabular-nums text-rise">0</span> 只 (晋级率 0%)');
+    // 收益(E3)列:已完结票给收益+退出日+原因;未触板=打不进
+    expect(html).toContain("收益(E3)");
+    expect(html).toContain("03-07 断板日卖");
+    expect(html).toContain(">未触板</div>");
+    // 组头均收益:4接5 组 1 只 +21.00%
+    expect(html).toContain('· 断板 0 · 均收益 <span class="font-mono tabular-nums text-rise">+21.00%</span>');
+    // 组头写明封到第几板;扛最高板的票(天元智能 4→5)行内打「最高板」
+    expect(html).toContain("只 → 5板 (晋级率 100%)");
+    expect(html).toContain(">最高板</span>");
+    const oneWord = renderSentiment({
+      ...SENTIMENT_PAYLOAD,
+      entries: [
+        // 全天一字买不进:后端不给收益(与未触板同样不算)
+        { ...SENTIMENT_PAYLOAD.entries![0], one_word: true,
+          e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null },
+        ...SENTIMENT_PAYLOAD.entries!.slice(1),
+      ],
+    });
+    expect(oneWord).toContain(">一字</span>");
+    // 全天一字买不进:收益列标「一字」,不再是收益
+    expect(oneWord).toContain(">一字</div>");
+    expect(oneWord).not.toContain("03-07 断板日卖");
+  });
+
+  it("date=null 不渲染;unavailable 如实提示原因;空梯队单独文案", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const closed = renderToStaticMarkup(
+      <ThemeProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <HprSentimentModal date={null} onClose={() => undefined} onDateChange={() => undefined} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ThemeProvider>,
+    );
+    expect(closed).toBe("");
+
+    const unavailable = renderSentiment({
+      status: "unavailable", trade_date: SENTIMENT_DATE,
+      reason: "该日不是交易日,或当日日线尚未入库",
+    });
+    expect(unavailable).toContain("该日不是交易日,或当日日线尚未入库");
+
+    const empty = renderSentiment({
+      ...SENTIMENT_PAYLOAD,
+      summary: {
+        ...SENTIMENT_PAYLOAD.summary!, n: 0, n2: 0, n3: 0, n4p: 0, suspended: 0,
+        avg_auction_pct: null, median_auction_pct: null, avg_close_pct: null,
+        open_buckets: { cap: 0, high: 0, flat: 0, low: 0, deep: 0 },
+        sealed: 0, broken: 0, failed: 0, max_board: 0, mkt_lim_prev: 0,
+      },
+      entries: [],
+    });
+    expect(empty).toContain("当日没有 2 板及以上的票");
+  });
+
+  it("纯函数:星期/结果文案/晋级率/开盘档", () => {
+    expect(weekdayLabel("2024-03-05")).toBe("周二");
+    expect(weekdayLabel("bad")).toBe("");
+    expect(outcomeLabel(SENTIMENT_PAYLOAD.entries![0]).text).toBe("封板 → 5板");
+    expect(outcomeLabel(SENTIMENT_PAYLOAD.entries![1])).toEqual({
+      text: "断板", className: "text-muted-foreground",
+    });
+    expect(outcomeLabel({ ...SENTIMENT_PAYLOAD.entries![1], touched: true }).text).toBe("炸板");
+    expect(outcomeLabel(SENTIMENT_PAYLOAD.entries![2]).text).toBe("停牌/无日线");
+    expect(promotionRate(SENTIMENT_PAYLOAD.summary!)).toBe(50);
+    expect(promotionRate({ ...SENTIMENT_PAYLOAD.summary!, n: 1, suspended: 1 })).toBeNull();
+    expect(bucketLabel("cap")).toBe("顶格");
+    expect(bucketLabel(null)).toBe("—");
+  });
+
+  it("groupLadder:高板位在前,组头只统计有当日日线的票", () => {
+    const groups = groupLadder(SENTIMENT_PAYLOAD.entries!);
+    expect(groups.map((g) => [g.n_board, g.label, g.entries.length, g.live])).toEqual([
+      [4, "4接5", 1, 1], [3, "三接四", 1, 0], [2, "二接三", 1, 1],
+    ]);
+    expect(groups[0]).toMatchObject({ avgAuction: 5.0, cap: 0, sealed: 1, broken: 0, failed: 0, promotionRate: 100, e3N: 1, e3Avg: 21.0 });
+    expect(groups[2]).toMatchObject({ e3N: 0, e3Avg: null });
+    expect(groups[1]).toMatchObject({ avgAuction: null, promotionRate: null });   // 全组停牌
+    expect(groups[2]).toMatchObject({ avgAuction: -6.0, sealed: 0, failed: 1, promotionRate: 0 });
+    expect(boardGroupLabel(2)).toBe("二接三");
+    expect(boardGroupLabel(3)).toBe("三接四");
+    expect(boardGroupLabel(5)).toBe("5接6");
+    expect(boardGroupLabel(9)).toBe("9接10");
+    expect(groupLadder([])).toEqual([]);
+  });
+
+  it("boardHeight/heightTrend:最高板封到哪、谁扛旗、高度升降", () => {
+    const up = boardHeight(SENTIMENT_PAYLOAD.entries!);   // 昨日最高 4 板 → 今 5 板
+    expect(up).toEqual({ today: 5, prev: 4, holders: ["天元智能"] });
+    expect(heightTrend(up)).toEqual({ text: "升", className: "text-rise" });
+    // 昨日最高板断板、只有低位票封住 → 高度下降
+    const down = boardHeight([
+      SENTIMENT_PAYLOAD.entries![0],
+      { ...SENTIMENT_PAYLOAD.entries![1], n_board: 7 },
+    ]);
+    expect(down).toEqual({ today: 5, prev: 7, holders: ["天元智能"] });
+    expect(heightTrend(down)).toEqual({ text: "降", className: "text-fall" });
+    // 全军覆没 → 断层;多只同高全部列出
+    const none = boardHeight([
+      SENTIMENT_PAYLOAD.entries![1],
+      { ...SENTIMENT_PAYLOAD.entries![1], n_board: 6 },
+    ]);
+    expect(none).toEqual({ today: 0, prev: 6, holders: [] });
+    expect(heightTrend(none)).toEqual({ text: "断层", className: "text-fall" });
+    const flat = boardHeight([
+      SENTIMENT_PAYLOAD.entries![0],
+      { ...SENTIMENT_PAYLOAD.entries![0], n_board: 5, streak_today: 5, name: "并肩者" },
+    ]);
+    expect(flat.holders).toEqual(["天元智能", "并肩者"]);
+    expect(heightTrend(flat).text).toBe("持平");
+  });
+
+  it("e3Label:已完结给收益与退出原因,持有中,一字/未触板=买不进", () => {
+    const [sealed, failed, suspended] = SENTIMENT_PAYLOAD.entries!;
+    expect(e3Label(sealed)).toEqual({ text: "+21.00%", className: "text-rise", note: "03-07 断板日卖" });
+    expect(e3Label({ ...sealed, e3_ret_pct: -9.84, e3_exit_reason: "break_day_close", e3_exit_date: "2024-03-06" }))
+      .toEqual({ text: "-9.84%", className: "text-fall", note: "03-06 炸板次日卖" });
+    expect(e3Label({ ...sealed, e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null, e3_unfinished: true }).text)
+      .toBe("持有中");
+    expect(e3Label(failed).text).toBe("未触板");
+    expect(e3Label({ ...sealed, one_word: true, e3_ret_pct: null }).text).toBe("一字");
+    expect(e3Label(suspended).text).toBe("未触板");
+  });
+
+  it("fetchHprSentiment 透传日期", async () => {
+    const getSpy = vi.spyOn(apiClient, "get").mockResolvedValue({ status: "ok" });
+    try {
+      await fetchHprSentiment(SENTIMENT_DATE);
+      expect(getSpy).toHaveBeenCalledWith("/high-relay/sentiment?date=2024-03-05");
+      await fetchHprSentimentMonth("2024-03");
+      expect(getSpy).toHaveBeenCalledWith("/high-relay/sentiment/month?month=2024-03");
+    } finally {
+      getSpy.mockRestore();
+    }
+  });
+});
+
+describe("情绪入口", () => {
+  it("交割单日头带「情绪」按钮", () => {
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprLedgerView
+          months={[{ month: "2026-09", count: 1, win_rate: 100, avg_ret_pct: 12.6, total_ret_pct: 12.6 }]}
+          month="2026-09"
+          onMonthChange={() => undefined}
+          ledgerDays={[
+            {
+              trade_date: "2026-09-03", count: 1, win: 1, avg_ret_pct: 12.6,
+              trades: [
+                {
+                  vt_symbol: "002403.SZSE", name: "爱仕达", point: "B1", level: "B",
+                  group4: "二接三阴", entry_price: 16.5, auction_pct: 2.1, sealed: true,
+                  streak_h: 2, exit_date: "2026-09-05", exit_price: 18.58,
+                  exit_reason: "break_close", ret_pct: 12.6, touch: "09:45",
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    expect(html).toContain('aria-label="查看 2026-09-03 情绪"');
+    expect(html).toContain(">情绪</button>");
+    // 月份下方挂当月交易日情绪条(未加载时先出骨架,不阻塞交割单)
+    expect(html).toContain("当月交易日情绪");
+  });
+
+  it("口诀历史票的买入日可点开情绪", () => {
+    const html = renderToStaticMarkup(
+      withProviders(
+        <HprKoujueTradesPanel
+          point="B1"
+          sub="转温"
+          label="B1 强开系"
+          data={{ status: "ok", rules_version: "hpr-v7.46", trades: KOUJUE_TRADES }}
+          isLoading={false}
+          isError={false}
+          onRetry={() => undefined}
+          onClose={() => undefined}
+          alwaysOn={["K5", "B1·转温"]}
+        />,
+      ),
+    );
+    expect(html).toContain('aria-label="查看 2024-01-05 情绪"');
+    expect(html).toContain("点看情绪");
+  });
+});
+
+// ── 当月交易日情绪条 + 弹窗逐日翻看(主人 2026-12-07「逐步分析每月每个交易日情绪」) ──
+
+function sentimentDay(trade_date: string, summary: Partial<HprSentimentSummary>): HprSentimentDay {
+  return { trade_date, prev_date: "", summary: { ...SENTIMENT_PAYLOAD.summary!, ...summary } };
+}
+
+const MONTH_PAYLOAD: HprSentimentMonthPayload = {
+  status: "ok",
+  month: "2024-03",
+  days: [
+    sentimentDay("2024-03-01", { n: 5, max_board: 0, prev_top_board: 4, sealed: 0, suspended: 0 }),
+    sentimentDay("2024-03-04", { n: 8, max_board: 5, prev_top_board: 4, sealed: 4, suspended: 0 }),
+    sentimentDay("2024-03-05", {}),
+    sentimentDay("2024-03-06", { n: 6, max_board: 3, prev_top_board: 4, sealed: 1, suspended: 0 }),
+  ],
+};
+
+describe("HprSentimentMonthStrip 当月交易日情绪条", () => {
+  it("monthGrid:周一~周五对齐,周末不占格,工作日无数据留占位", () => {
+    const byDate = Object.fromEntries(MONTH_PAYLOAD.days!.map((d) => [d.trade_date, d] as const));
+    const weeks = monthGrid("2024-03", byDate);
+    expect(weeks).toHaveLength(5);                                   // 2024-03-01 是周五
+    expect(weeks[0].map((c) => c.day)).toEqual([0, 0, 0, 0, 1]);
+    expect(weeks[0][4].data?.trade_date).toBe("2024-03-01");
+    expect(weeks[1][0].data?.trade_date).toBe("2024-03-04");          // 周一 4 日落在第二行首格
+    expect(weeks[1][3]).toMatchObject({ day: 7, data: null });        // 工作日无摘要 → 灰日期占位
+    expect(weeks[4].map((c) => c.day)).toEqual([25, 26, 27, 28, 29]); // 30/31 是周末,不出格
+    const september = monthGrid("2024-09", {});
+    expect(september[0].map((c) => c.day)).toEqual([2, 3, 4, 5, 6]);   // 9-01 周日不占位,直接从周一开始
+    expect(september[4].map((c) => c.day)).toEqual([30, 0, 0, 0, 0]);  // 月中最后一个工作日后的空位补齐
+    expect(monthGrid("2024-13", {})).toEqual([]);
+    expect(monthGrid("bad", {})).toEqual([]);
+  });
+
+  it("topBoardText/heatClass:最高板升降温与晋级率底色", () => {
+    expect(topBoardText({ ...SENTIMENT_PAYLOAD.summary!, max_board: 4, prev_top_board: 5 })).toEqual({
+      text: "4板降", className: "text-fall",
+    });
+    expect(topBoardText({ ...SENTIMENT_PAYLOAD.summary!, max_board: 5, prev_top_board: 4 }).text).toBe("5板升");
+    expect(topBoardText({ ...SENTIMENT_PAYLOAD.summary!, max_board: 4, prev_top_board: 4 }).text).toBe("4板平");
+    expect(topBoardText({ ...SENTIMENT_PAYLOAD.summary!, max_board: 0, prev_top_board: 5 })).toEqual({
+      text: "断层", className: "text-fall",
+    });
+    expect(heatClass(50)).toBe("bg-rise/15");
+    expect(heatClass(49)).toBe("");
+    expect(heatClass(25)).toBe("");
+    expect(heatClass(24)).toBe("bg-fall/10");
+    expect(heatClass(null)).toBe("");
+  });
+
+  it("渲染:每格日期/最高板升降/晋级率,成交日描边带日篮收益,当前日高亮", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["hprSentimentMonth", "2024-03"], MONTH_PAYLOAD);
+    const html = renderToStaticMarkup(
+      <ThemeProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <HprSentimentMonthStrip
+              month="2024-03"
+              tradesByDate={{
+                "2024-03-04": { ret: -2.5, count: 1 },
+                "2024-03-05": { ret: 13.07, count: 2 },
+              }}
+              activeDate="2024-03-05"
+              onPick={() => undefined}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ThemeProvider>,
+    );
+    expect(html).toContain("当月交易日情绪");
+    expect(html).toContain("4 个交易日");
+    expect(html).toContain("断层");
+    expect(html).toContain(">5板升</span>");
+    expect(html).toContain(">3板降</span>");
+    expect(html).toContain(">50%</span>");
+    expect(html).toContain(">17%</span>");
+    expect(html).toContain(">+13.07%</span>");
+    expect(html).toContain(">-2.50%</span>");
+    expect(html).toContain(">均+21.00%</span>");     // 每格带当日梯队均收益(E3)
+    expect(html).toContain("均收益 = 当日触板可买的票按涨停价买入");
+    expect(html).toContain('aria-label="情绪条 2024-03-05"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("ring-1 ring-inset ring-primary");   // 成交日描边
+    expect(html).toContain("ring-2 ring-inset ring-primary");   // 当前打开的日期加粗
+    expect(html).toContain(">5日");                              // 无数据的工作日只留灰日期
+  });
+
+  it("只有仓位占用行的成交日:描边并标「仓位占用」,没有日篮收益", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["hprSentimentMonth", "2024-03"], MONTH_PAYLOAD);
+    const html = renderToStaticMarkup(
+      <ThemeProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <HprSentimentMonthStrip
+              month="2024-03"
+              tradesByDate={{ "2024-03-04": { ret: null, count: 0 } }}
+              onPick={() => undefined}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ThemeProvider>,
+    );
+    expect(html).toContain(">仓位占用</span>");
+    expect(html).not.toContain("+13.07%");
+  });
+
+  it("basketReturn:日篮=仓位加权 E3,仓位占用行不进收益", () => {
+    const trade = (overrides: Partial<HprLedgerTrade>): HprLedgerTrade => ({
+      vt_symbol: "002403.SZSE", name: "爱仕达", point: "B1", level: "B", group4: "二接三阴",
+      entry_price: 16.5, auction_pct: 2.1, sealed: true, streak_h: 2, exit_date: null,
+      exit_price: null, exit_reason: null, ret_pct: null, touch: null, ...overrides,
+    });
+    expect(basketReturn([
+      trade({ ret_pct: 9.0, weight: 0.5 }),
+      trade({ ret_pct: 17.14, weight: 0.5 }),
+    ])).toBeCloseTo(13.07);
+    expect(basketReturn([trade({ ret_pct: 12.6, weight: 1 })])).toBe(12.6);
+    expect(basketReturn([trade({ ret_pct: -5, overlap: true })])).toBeNull();
+    expect(basketReturn([])).toBeNull();
+  });
+});
+
+describe("情绪弹窗逐日翻看", () => {
+  const threeDays: HprSentimentMonthPayload = {
+    status: "ok",
+    month: "2024-03",
+    days: [sentimentDay("2024-03-04", {}), sentimentDay("2024-03-05", {}), sentimentDay("2024-03-06", {})],
+  };
+
+  it("dayNavigation:按当月交易日列表给上一日/下一日,首尾与未知日期给 null", () => {
+    expect(dayNavigation("2024-03-05", threeDays)).toEqual({ prev: "2024-03-04", next: "2024-03-06", index: 2, total: 3 });
+    expect(dayNavigation("2024-03-04", threeDays)).toMatchObject({ prev: null, next: "2024-03-05", index: 1 });
+    expect(dayNavigation("2024-03-06", threeDays)).toMatchObject({ prev: "2024-03-05", next: null, index: 3 });
+    expect(dayNavigation("2024-03-07", threeDays)).toEqual({ prev: null, next: null, index: 0, total: 3 });
+    expect(dayNavigation(null, undefined)).toEqual({ prev: null, next: null, index: 0, total: 0 });
+    expect(dayNavigation("2024-03-05", { status: "unavailable" })).toEqual({ prev: null, next: null, index: 0, total: 0 });
+  });
+
+  it("头部渲染上一日/下一日与当月第几日;首日禁用上一日、末日禁用下一日", () => {
+    const middle = renderSentiment(SENTIMENT_PAYLOAD, {}, threeDays);
+    expect(middle).toContain("‹ 上一日");
+    expect(middle).toContain("下一日 ›");
+    expect(middle).toContain("2/3");
+    expect(middle).not.toMatch(/<button[^>]*\sdisabled=""/);
+    const last = renderSentiment(
+      SENTIMENT_PAYLOAD,
+      {},
+      { ...threeDays, days: threeDays.days!.slice(0, 2) },
+    );
+    // 当前日 2024-03-05 是列表最后一日 → 下一日禁用、上一日可用
+    // 手机端按钮文案收成 ‹/›,桌面端全称在内部 span 里,按按钮内任意后代文本匹配
+    expect(last.match(/<button[^>]*\sdisabled=""[^>]*>(?:(?!<\/button>)[\s\S])*下一日/)).not.toBeNull();
+    expect(last.match(/<button(?![^>]*\sdisabled="")[^>]*>(?:(?!<\/button>)[\s\S])*上一日/)).not.toBeNull();
+    expect(last).toContain("2/2");
   });
 });

@@ -3,19 +3,10 @@ import { Fragment, useMemo, useState } from "react";
 import type { HprLedgerDay, HprLedgerMonth, HprLedgerTrade } from "@/api/highRelay";
 import { EmptyState } from "@/components/EmptyState";
 import { StockIdentityLink } from "@/components/StockIdentityLink";
+import { HprSentimentModal } from "@/features/highRelay/HprSentimentModal";
+import { HprSentimentMonthStrip } from "@/features/highRelay/HprSentimentMonthStrip";
+import { EXIT_REASON_LABELS } from "@/features/highRelay/exitReasons";
 import { cn, formatPct, formatPrice } from "@/lib/utils";
-
-const EXIT_REASON_LABELS: Record<string, string> = {
-  break_day_close: "炸板次日卖",
-  next_close_fail: "次日未涨停卖",
-  break_close: "断板日卖",
-  max_hold_close: "15日兜底卖",
-  d2_deep_open_sell: "D+2深开竞价卖",
-  limit_down_defer: "跌停顺延·尾盘卖",
-  limit_down_locked: "跌停锁死·15日兜底",
-  weak_open_auction: "8板弱开·竞价卖",
-  intraday_break: "盘中破-8%·立马卖",
-};
 
 // v7.3 交割单切动态组口径:含 K 系出手点(当月弱市组启用的成交笔,紫色系)
 const POINT_KEYS = ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "K2", "K4", "K5", "K9", "K3", "K10", "S1", "S3"] as const;
@@ -40,6 +31,17 @@ const POINT_BADGES: Record<string, { label: string; className: string }> = {
   S3: { label: "S3·奇兵", className: "bg-emerald-500/15 text-emerald-500" },
 };
 
+/** 日篮收益 = Σ(仓位 × 个股 E3) ÷ Σ仓位;仓位占用行不进收益;没有可计的票 → null */
+export function basketReturn(trades: HprLedgerTrade[]): number | null {
+  const weighted = trades
+    .filter((t) => t.ret_pct != null && !t.overlap)
+    .map((t) => [t.weight ?? 1, t.ret_pct as number] as const);
+  const weightSum = weighted.reduce((sum, [w]) => sum + w, 0);
+  return weightSum > 0
+    ? weighted.reduce((sum, [w, r]) => sum + w * r, 0) / weightSum
+    : null;
+}
+
 /** 高位接力历史交割单:普通口诀与奇兵共用同日首触规则,支持月份/口诀/搜票筛选。 */
 export function HprLedgerView({
   ledgerDays,
@@ -55,6 +57,15 @@ export function HprLedgerView({
 }) {
   const [pointFilter, setPointFilter] = useState<string>("all");
   const [keyword, setKeyword] = useState("");
+  // 情绪下钻(主人 2026-12-07):点日头看当日二接三/三接四及以上票的竞价;成交票在梯队里打标
+  const [sentimentDate, setSentimentDate] = useState<string | null>(null);
+  const sentimentMarks = useMemo(() => {
+    const day = ledgerDays.find((d) => d.trade_date === sentimentDate);
+    if (!day) return {};
+    return Object.fromEntries(
+      day.trades.map((t) => [t.vt_symbol, t.overlap ? "仓位占用" : "本日买入"] as const),
+    );
+  }, [ledgerDays, sentimentDate]);
 
   const filteredDays = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -69,18 +80,19 @@ export function HprLedgerView({
             || (t.name ?? "").toLowerCase().includes(kw),
           );
         if (!trades.length) return null;
-        const weighted = trades
-          .filter((t) => t.ret_pct != null && !t.overlap)
-          .map((t) => [t.weight ?? 1, t.ret_pct as number] as const);
-        const weightSum = weighted.reduce((sum, [w]) => sum + w, 0);
-        const ret = weightSum > 0
-          ? weighted.reduce((sum, [w, r]) => sum + w * r, 0) / weightSum
-          : null;
-        return { day, trades, ret, filtering };
+        return { day, trades, ret: basketReturn(trades), filtering };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [ledgerDays, pointFilter, keyword]);
   const tradeCount = filteredDays.reduce((sum, item) => sum + item.trades.length, 0);
+  // 情绪条描边格:当月每个成交日的日篮收益(不受口诀/搜票筛选影响,与月份联动)
+  const basketByDate = useMemo(
+    () => Object.fromEntries(ledgerDays.map((day) => [
+      day.trade_date,
+      { ret: basketReturn(day.trades), count: day.trades.filter((t) => !t.overlap).length },
+    ])),
+    [ledgerDays],
+  );
 
   const pointSummaries = useMemo(
     () => summarizeByPoint(ledgerDays),
@@ -148,6 +160,13 @@ export function HprLedgerView({
         <span className="text-xs text-muted-foreground">{tradeCount} 条记录 · {filteredDays.length} 天</span>
       </div>
 
+      <HprSentimentMonthStrip
+        month={month ?? ""}
+        tradesByDate={basketByDate}
+        activeDate={sentimentDate}
+        onPick={setSentimentDate}
+      />
+
       {tradeCount === 0 ? (
         <EmptyState message="无匹配记录" description="调整方案点筛选或搜索关键字" />
       ) : (
@@ -177,6 +196,15 @@ export function HprLedgerView({
                     <td colSpan={13} className="px-3 py-2">
                       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                         <span className="font-mono text-xs text-muted-foreground">{day.trade_date}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSentimentDate(day.trade_date)}
+                          aria-label={`查看 ${day.trade_date} 情绪`}
+                          title="当日二接三、三接四及以上票的早盘竞价情况"
+                          className="rounded border border-primary/40 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+                        >
+                          情绪
+                        </button>
                         <span className={cn("text-sm font-semibold", tone(ret))}>
                           日篮 {ret == null ? "--" : formatPct(ret)}
                         </span>
@@ -196,6 +224,12 @@ export function HprLedgerView({
           </table>
         </div>
       )}
+      <HprSentimentModal
+        date={sentimentDate}
+        highlight={sentimentMarks}
+        onClose={() => setSentimentDate(null)}
+        onDateChange={setSentimentDate}
+      />
     </section>
   );
 }

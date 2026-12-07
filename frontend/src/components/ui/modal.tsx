@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
  * click-outside-to-close + stopPropagation) that AddToGroupDialog used, so
  * every portfolio dialog shares one focus/escape/click-out behavior without
  * pulling in radix-dialog. Uses design-system tokens (bg-card, shadow-card-
- * hover, animate-fade-in / animate-scale-in) and adapts to dark mode.
+ * hover) and adapts to dark mode. 不带进出动画(全站零动效约定)。
  */
 interface ModalProps {
   open: boolean;
@@ -34,7 +34,7 @@ function Modal({ open, onOpenChange, children, className, ariaLabel }: ModalProp
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm"
       onClick={() => onOpenChange(false)}
     >
       <div
@@ -42,7 +42,7 @@ function Modal({ open, onOpenChange, children, className, ariaLabel }: ModalProp
         aria-modal="true"
         aria-label={ariaLabel}
         className={cn(
-          "w-full max-w-lg rounded-xl border bg-card text-card-foreground shadow-card-hover animate-scale-in",
+          "w-full max-w-lg rounded-xl border bg-card text-card-foreground shadow-card-hover",
           className,
         )}
         onClick={(event) => event.stopPropagation()}
@@ -56,21 +56,25 @@ function Modal({ open, onOpenChange, children, className, ariaLabel }: ModalProp
 function ModalHeader({
   title,
   onClose,
+  actions,
   className,
 }: {
   title: ReactNode;
   onClose?: () => void;
+  /** 标题右侧、关闭键左侧的操作区(如前后翻日) */
+  actions?: ReactNode;
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-center justify-between border-b px-5 py-3", className)}>
+    <div className={cn("flex items-center gap-2 border-b px-5 py-3", className)}>
       <h2 className="font-display text-base font-semibold tracking-tight">{title}</h2>
+      {actions ? <div className="ml-auto flex items-center gap-1">{actions}</div> : null}
       {onClose && (
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8"
+          className={cn("h-8 w-8", !actions && "ml-auto")}
           aria-label="关闭"
           title="关闭"
           onClick={onClose}
