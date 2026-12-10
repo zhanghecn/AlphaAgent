@@ -57,7 +57,7 @@ export function promotionRate(summary: HprSentimentSummary): number | null {
   return live > 0 ? Math.round((summary.sealed / live) * 100) : null;
 }
 
-/** 收益(E3)格:可买且已完结=收益%(附退出日与原因);持有中;全天一字/未触板=买不进 */
+/** 收益(E3)格:可买且已完结=收益%(附退出日与原因);持有中;顶格/一字/未触板=不买或买不进 */
 export function e3Label(entry: HprSentimentEntry): { text: string; className: string; note: string } {
   if (entry.e3_ret_pct != null) {
     const exit = entry.e3_exit_date ? `${entry.e3_exit_date.slice(5)} ` : "";
@@ -69,6 +69,9 @@ export function e3Label(entry: HprSentimentEntry): { text: string; className: st
   }
   if (entry.e3_unfinished) return { text: "持有中", className: "text-muted-foreground", note: "数据尾部,卖出纪律还没走完" };
   if (entry.one_word) return { text: "一字", className: "text-muted-foreground", note: "全天一字,买不进" };
+  if (entry.open_bucket === "cap") {
+    return { text: "顶格回避", className: "text-muted-foreground", note: "今开≥9.5%,高位接力硬规则不买" };
+  }
   return { text: "未触板", className: "text-muted-foreground", note: "全天没摸到涨停价,打不进" };
 }
 
@@ -410,7 +413,7 @@ function SentimentBody({
             {" · "}
           </>
         ) : null}
-        {"竞价=今开÷昨收-1(与交割单竞价列同口径);封板=收盘涨停,炸板=盘中触板未封,断板=全天未触板;昨日板数=信号日连板数,与交割单/回测同一判定。收益(E3)=当日触板且非全天一字的票按涨停价买入、按卖出纪律卖出(与交割单同一实现),均收益只计已完结的票。"}
+        {"竞价=今开÷昨收-1(与交割单竞价列同口径);封板=收盘涨停,炸板=盘中触板未封,断板=全天未触板;昨日板数=信号日连板数,与交割单/回测同一判定。收益(E3)=今开<9.5%、当日触板且非全天一字的票按涨停价买入、按卖出纪律卖出(与交割单同一实现),顶格/未触板/全天一字不计,均收益只计已完结的票。"}
       </div>
     </div>
   );

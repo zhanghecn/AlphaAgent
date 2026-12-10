@@ -573,8 +573,8 @@ export interface HprSentimentEntry {
   streak_today: number;       // 封板则为晋级后的连板数,否则 0
   turnover_rate: number | null;
   suspended: boolean;         // 当日无日线(停牌或未入库)
-  /** 收益(E3):当日触板且非全天一字时,按涨停价买入、按产品卖出纪律退出的收益%;
-   *  未触板/全天一字=打不进(null);数据尾部未走完=e3_unfinished */
+  /** 收益(E3):今开<9.5%、当日触板且非全天一字时,按涨停价买入、按产品卖出纪律退出的收益%;
+   *  顶格/未触板/全天一字=不买或买不进(null);数据尾部未走完=e3_unfinished */
   e3_ret_pct: number | null;
   e3_exit_date: string | null;
   e3_exit_reason: string | null;

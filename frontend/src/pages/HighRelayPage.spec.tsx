@@ -1549,7 +1549,7 @@ describe("HprSentimentModal 当日情绪", () => {
     expect(heightTrend(flat).text).toBe("持平");
   });
 
-  it("e3Label:已完结给收益与退出原因,持有中,一字/未触板=买不进", () => {
+  it("e3Label:已完结给收益与退出原因,持有中,顶格回避,一字/未触板=买不进", () => {
     const [sealed, failed, suspended] = SENTIMENT_PAYLOAD.entries!;
     expect(e3Label(sealed)).toEqual({ text: "+21.00%", className: "text-rise", note: "03-07 断板日卖" });
     expect(e3Label({ ...sealed, e3_ret_pct: -9.84, e3_exit_reason: "break_day_close", e3_exit_date: "2024-03-06" }))
@@ -1558,6 +1558,10 @@ describe("HprSentimentModal 当日情绪", () => {
       .toBe("持有中");
     expect(e3Label(failed).text).toBe("未触板");
     expect(e3Label({ ...sealed, one_word: true, e3_ret_pct: null }).text).toBe("一字");
+    expect(e3Label({
+      ...sealed, auction_pct: 10.0, open_bucket: "cap", cap_open: true,
+      sealed: false, e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null,
+    })).toEqual({ text: "顶格回避", className: "text-muted-foreground", note: "今开≥9.5%,高位接力硬规则不买" });
     expect(e3Label(suspended).text).toBe("未触板");
   });
 
@@ -1705,7 +1709,7 @@ describe("HprSentimentMonthStrip 当月交易日情绪条", () => {
     expect(html).toContain(">+13.07%</span>");
     expect(html).toContain(">-2.50%</span>");
     expect(html).toContain(">均+21.00%</span>");     // 每格带当日梯队均收益(E3)
-    expect(html).toContain("均收益 = 当日触板可买的票按涨停价买入");
+    expect(html).toContain("均收益 = 今开&lt;9.5%、当日触板且非全天一字的票按涨停价买入");
     expect(html).toContain('aria-label="情绪条 2024-03-05"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("ring-1 ring-inset ring-primary");   // 成交日描边

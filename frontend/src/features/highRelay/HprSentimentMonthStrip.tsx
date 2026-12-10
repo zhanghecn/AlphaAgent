@@ -107,7 +107,7 @@ export function HprSentimentMonthStrip({
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 pt-2 text-[11px] text-muted-foreground">
         <span className="text-xs font-semibold text-foreground">当月交易日情绪</span>
         <span>
-          每格 = 当日梯队(昨日 2 板及以上)的最高板升降 / 晋级率 / 均收益;均收益 = 当日触板可买的票按涨停价买入、按卖出纪律(E3)卖出的平均收益;描边格 = 当日有成交,下方为日篮收益;点格子逐票看
+          每格 = 当日梯队(昨日 2 板及以上)的最高板升降 / 晋级率 / 均收益;均收益 = 今开&lt;9.5%、当日触板且非全天一字的票按涨停价买入、按卖出纪律(E3)卖出的平均收益;描边格 = 当日有成交,下方为日篮收益;点格子逐票看
         </span>
         {query.data?.status === "ok" ? (
           <span className="ml-auto font-mono tabular-nums">{days.length} 个交易日</span>

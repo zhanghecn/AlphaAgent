@@ -130,14 +130,32 @@ def test_build_ladder_marks_sealed_broken_failed_and_suspended(window: pd.DataFr
     assert by["D"]["suspended"] and by["D"]["auction_pct"] is None and by["D"]["n_board"] == 4
     # 高板位在前;同板位竞价强者在前
     assert [str(e["vt_symbol"]) for e in entries] == ["D", "B", "C", "A"]
-    # 收益(E3)=按当日涨停价买入、走卖出纪律:A 再板一天后断板卖(+5.18%);C 炸板次日收盘卖(-9.84%)
+    # 收益(E3)=今开<9.5%、触板且非全天一字才买:A 再板一天后断板卖(+5.18%)
     assert by["A"]["e3_ret_pct"] == 5.18 and by["A"]["e3_exit_reason"] == "break_close"
     assert by["A"]["e3_exit_date"] == AFTER[1].date().isoformat() and by["A"]["e3_unfinished"] is False
-    assert by["C"]["e3_ret_pct"] == -9.84 and by["C"]["e3_exit_reason"] == "break_day_close"
-    assert by["C"]["e3_exit_date"] == AFTER[0].date().isoformat()
+    # C 顶格开后虽然炸板,仍受「今开≥9.5%一律不买」硬规则约束,不能算收益
+    assert by["C"]["e3_ret_pct"] is None and by["C"]["e3_exit_reason"] is None
+    assert by["C"]["e3_unfinished"] is False
     # 未触板打不进、停牌无当日:不算收益,也不是持有中
     assert by["B"]["e3_ret_pct"] is None and by["B"]["e3_unfinished"] is False
     assert by["D"]["e3_ret_pct"] is None
+
+
+def test_e3_uses_rounded_cap_threshold_and_keeps_9_to_9_5(window: pd.DataFrame) -> None:
+    """可买门槛与回测一致:9.09% 仍可买;竞价显示 9.50% 即顶格回避,即使盘中开板。"""
+    for open_price, expected_pct, buyable in [(13.20, 9.09, True), (13.25, 9.50, False)]:
+        changed = window.copy()
+        mask = (changed["vt_symbol"] == "C") & (changed["trade_date"] == TODAY)
+        changed.loc[mask, "open_price"] = open_price
+        entries, _ = sentiment.build_ladder(changed, PREV, TODAY)
+        c = next(e for e in entries if e["vt_symbol"] == "C")
+        assert c["auction_pct"] == expected_pct and c["touched"] and not c["one_word"]
+        if buyable:
+            assert c["e3_ret_pct"] == -9.84 and c["e3_exit_reason"] == "break_day_close"
+            assert c["e3_exit_date"] == AFTER[0].date().isoformat()
+        else:
+            assert c["open_bucket"] == "cap" and c["e3_ret_pct"] is None
+            assert c["e3_exit_reason"] is None and c["e3_unfinished"] is False
 
 
 def test_e3_marks_unfinished_at_data_tail_and_skips_one_word(window: pd.DataFrame) -> None:
@@ -165,8 +183,8 @@ def test_summarize_counts_buckets_and_promotion(window: pd.DataFrame) -> None:
     assert summary["max_board"] == 3
     assert summary["avg_auction_pct"] == round((5.04 - 6.01 + 10.0) / 3, 2)
     assert summary["median_auction_pct"] == 5.04
-    assert summary["e3_n"] == 2 and summary["e3_win"] == 1 and summary["e3_unfinished"] == 0
-    assert summary["e3_avg_pct"] == round((5.18 - 9.84) / 2, 2)   # 只计可买且已完结的票
+    assert summary["e3_n"] == 1 and summary["e3_win"] == 1 and summary["e3_unfinished"] == 0
+    assert summary["e3_avg_pct"] == 5.18   # 顶格 C 不进可买收益样本
     assert sentiment.summarize([])["avg_auction_pct"] is None
 
 
@@ -217,7 +235,7 @@ def test_day_sentiment_assembles_payload(monkeypatch, window: pd.DataFrame) -> N
     assert seen["start"] == PREV - pd.Timedelta(days=pool_mod._LOOKBACK_CAL_DAYS)
     assert seen["end"] == TODAY + pd.Timedelta(days=sentiment._FORWARD_CAL_DAYS)   # 多带买入日之后的日线
     assert seen["short"] == (TODAY - pd.Timedelta(days=sentiment._SHORT_CAL_DAYS), TODAY)
-    assert out["summary"]["e3_n"] == 2
+    assert out["summary"]["e3_n"] == 1
     assert "竞价" in out["caliber"]
 
 
