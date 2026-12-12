@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -106,6 +105,6 @@ def test_quiz_explains_turnover_leg():
 
 
 def test_version_and_schema_column():
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.46"
-    assert quiz.QUIZ_CONTENT_VERSION == 68
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.47"
+    assert quiz.QUIZ_CONTENT_VERSION == 69
     assert "b1_f_turn_ratio" in schema.hpr_pool_entries.c

@@ -290,6 +290,7 @@ def _live_row(entry: dict[str, object] | None,
             "opened": sig.get("opened"),
             "touched_at": _iso(sig.get("touched_at")),
             "entry_price": sig.get("entry_price"),
+            "weight": sig.get("weight"),
             "entry_time": _iso(sig.get("entry_time")),
             "last_price": sig.get("last_price"),
             "change_pct": sig.get("change_pct"),
@@ -543,7 +544,7 @@ def _month_summaries(days: list[dict[str, object]]) -> list[dict[str, object]]:
         weight_sum = sum(w for w, _ in weighted)
         if weight_sum <= 0:
             continue
-        day_ret = sum(w * r for w, r in weighted) / weight_sum
+        day_ret = sum(w * r for w, r in weighted)  # 未触发名额留现金,不归一
         bucket["days"] += 1
         bucket["exe"] += 1
         bucket["sum_ret"] += day_ret

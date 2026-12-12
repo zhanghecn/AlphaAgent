@@ -2,7 +2,7 @@
 
 T-1 产品宇宙恰好三只三板及以上，选一板换手最低者；同值或缺值不选。
 T 日 9:25 今开 [3,4.5) 且高于有开盘二板票的平均今开。这里只负责候选，
-真实买入仍由 execution 等待触板并比较同日首触。
+真实买入仍由 execution 先定前二并等待严格突破+9%,未触发名额不递补。
 """
 from __future__ import annotations
 
@@ -103,8 +103,8 @@ def triple_candidates(bars: pd.DataFrame,
     """连接 T 日真实开盘，返回全部通过 S3 竞价条件的 (代码,买入日)。
 
     只连接全市场下一交易日，保证候选当时确实在 T-1 梯队；长期停牌后仅凭
-    同票上一根 K 线形成的复牌事件不会被错接到旧梯队。未触板也先保留为候选，
-    是否形成事件由 backtest 的 touch/one_word 门决定。
+    同票上一根 K 线形成的复牌事件不会被错接到旧梯队。未突破+9%也保留为候选，
+    供9:25日篮占位,是否成交由 open9_entry 决定。
     """
     leaders = high3_low_turnover(bars)
     days = sorted(pd.Timestamp(d) for d in bars["trade_date"].unique())

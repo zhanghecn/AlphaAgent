@@ -1,16 +1,12 @@
-"""高位接力打板盘中每分钟扫描:竞价门(今天开窗) + 触板即买。
+"""高位接力盘中每分钟扫描:9:25前二占位 + 严格突破+9%买入。
 
-口径(连板链组合方案 A1~D2,2026-09-25 定稿):
-- 扫描窗口 09:30~15:00 全日;链条件已命中的候选票(actionable)才触发,雷达票只展示
-- 竞价定型(9:30 首跳开盘价):
-    开盘涨幅 ≥9.5%(顶格)→ skipped_gap(排队买不到,正常开盘口径外,终态)
-    三接四阴开盘 <0% → skipped_auction(板深低开=没人接,终态)
-    不在方案「今天开」窗(如 A1 要 6~9.5,B1 要 3~5)→ skipped_auction(终态)
-- 打板触发:现价首次 ≥ 涨停价 → entered,买入价=涨停价
-- 卖出由 EOD 定版(E3=exit_rules.e3_exit,与 backtest.py 共用:买入日次日起每天只看尾盘——
-  涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖;15 日兜底)
-- 持仓盘中提示(v7.36,_scan_holdings):8 板以上偏弱开→竞价直接卖;6 板以上非深开盘中跌破
-  昨收 -8%→立马卖。只写 sell_alert 提示不改状态,盘后按日线最低价复算同一口径
+口径:
+- 扫描窗口 09:30~15:00 全日;链条件与竞价窗先产生全部合规候选,雷达票只展示
+- 9:25 不按后续走势,直接按今开%选前二并固定仓位;未触发名额留现金,不得递补
+- 竞价≥9.5%顶格、三接四阴低开、超出方案今天开窗 → 对应回避终态
+- 触发:严格高于昨收+9%的第一个0.01元可报价;开盘已高于触发价则按开盘价
+- 实时、EOD与回测共用 execution.select_basket_keys 与 first_relay.open9_entry
+- 卖出由 EOD 定版(E3=exit_rules.e3_exit);首触时刻仅展示,不参与成交
 - 现货快照 freshness 以 trade_time 日期兜底(节假日不交易不产生假信号)
 """
 
@@ -30,6 +26,7 @@ from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import (
     contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
+from alphaagent.server.services.first_relay.execution import open9_entry, trigger_9pct
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -40,6 +37,7 @@ _TERMINAL_STATUSES = {
     "skipped_auction", "skipped_gap", "late_touch", "no_trigger", "closed",
     "skipped_priority",  # 仅兼容历史数据,现行规则不再有原口诀优先
     execution.SKIPPED_HOLDING, execution.SKIPPED_LATER, execution.SKIPPED_TIMING,
+    execution.SKIPPED_NOT_SELECTED, execution.SKIPPED_SOLE_ONLY, execution.SKIPPED_CAPITAL,
 }
 
 
@@ -133,6 +131,8 @@ def _point_after_auction(
 ) -> tuple[str, str]:
     """竞价定型后的点位/级别重归属;盘中扫描与盘后漏扫补建共用。"""
     real_weak = None
+    prev_close = float(entry["prev_close"])
+    open_price = prev_close * (1 + float(auction_pct) / 100)
     if weak_ok:
         real_weak = pool_mod.tag_weak(
             str(entry.get("group4")), entry.get("b1_open"),
@@ -144,7 +144,7 @@ def _point_after_auction(
             dist_h60=entry.get("dist_h60"),
             b1_type=entry.get("b1_type"), b2_type=entry.get("b2_type"),
             b3_type=entry.get("b3_type"), dist_ma10=entry.get("dist_ma10"),
-            buy_price=entry.get("limit_price"),
+            buy_price=round(max(open_price, trigger_9pct(float(prev_close))), 2),
             b1_f_turn_ratio=entry.get("b1_f_turn_ratio"))
     real_point = str(real_weak["no"]) if real_weak else None
     if real_point is None:
@@ -192,7 +192,13 @@ def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
         if original_candidate and auction_pct is not None:
             original_ok = _first_jump_status(
                 scan_entry, auction_pct, strong_ok=strong_ok, weak_ok=weak_ok) is None
-        avoided = bool(entry.get("avoid_static"))
+        potential_buy = round(max(open_price or 0.0, trigger_9pct(float(prev_close))), 2)
+        avoided = bool(pool_mod.static_avoid(
+            str(entry.get("point") or "—"), str(entry.get("group4")), None, None, None,
+            buy_price=potential_buy, n_board=entry.get("n_board"),
+            b2_turn=entry.get("b2_turn"), b3_turn=entry.get("b3_turn")))
+        original_candidate = original_candidate and not avoided
+        original_ok = original_ok and not avoided
         s1_candidate = bool(entry.get("pair_candidate")) and not avoided
         s1_ok = (s1_candidate and auction_pct is not None
                  and pair_rule.pair_open_ok(auction_pct))
@@ -214,6 +220,90 @@ def _prepare_pool_access(pool: list[dict[str, object]], items: dict[str, dict],
     return access
 
 
+def _basket_candidates(
+    pool: list[dict[str, object]],
+    items: dict[str, dict],
+    group: str,
+    *,
+    capital_blocked: bool = False,
+) -> list[dict[str, object]]:
+    """实时/EOD共用:竞价合规候选 → 9:25前二 → +9%实际触发价与固定仓位。"""
+    access = _prepare_pool_access(pool, items, group)
+    rows: list[dict[str, object]] = []
+    selection_input: list[tuple[str, str, object, str]] = []
+    for entry in pool:
+        vt = str(entry["vt_symbol"])
+        acc = access[vt]
+        original_ok = bool(acc["original_ok"])
+        original_candidate = bool(acc["original_candidate"])
+        special_candidate = bool(acc["special_candidate"])
+        if not original_candidate and not special_candidate:
+            continue
+        special = special_candidate and not original_ok
+        if special:
+            point = str(acc["special_point"])
+            level = "A"
+            scan_entry = acc["scan_entry"]
+            strong_ok, weak_ok = True, False
+        else:
+            point = str(entry["weak_point"] if acc["weak_ok"] else entry.get("point") or "—")
+            level = str(entry.get("level") or "—")
+            scan_entry = acc["scan_entry"]
+            strong_ok, weak_ok = bool(acc["strong_ok"]), bool(acc["weak_ok"])
+        prev_close = float(entry["prev_close"])
+        item = items.get(vt) or {}
+        open_price = _num(item.get("open_price"))
+        last_price = _num(item.get("last_price"))
+        high_price = _num(item.get("high_price")) or last_price
+        auction_pct = acc.get("auction_pct")
+        patch: dict[str, object] = {
+            "name": entry.get("name"), "group4": entry.get("group4"),
+            "point": point, "level": level, "prev_close": prev_close,
+            "limit_price": entry.get("limit_price"), "auction_pct": auction_pct,
+            "rules_version": contracts.HPR_RULES_VERSION,
+        }
+        if last_price is not None:
+            patch["last_price"] = last_price
+            patch["change_pct"] = round((last_price / prev_close - 1) * 100, 3)
+        eligible = bool(acc["special_ok"]) if special else original_ok
+        if not eligible:
+            if open_price is None:
+                patch["status"] = "no_trigger"
+            elif special:
+                patch["status"] = "skipped_auction"
+            else:
+                patch["status"] = _first_jump_status(
+                    scan_entry, float(auction_pct), strong_ok=strong_ok, weak_ok=weak_ok,
+                ) or "no_trigger"
+            rows.append({"vt_symbol": vt, "patch": patch, "selected": False,
+                         "weight": None, "entry_price": None})
+            continue
+        if not special:
+            point, level = _point_after_auction(
+                entry, float(auction_pct), weak_ok=weak_ok, point=point)
+            patch["point"], patch["level"] = point, level
+        entry_price = (open9_entry(float(open_price), float(high_price), prev_close)
+                       if open_price is not None and high_price is not None else None)
+        rows.append({"vt_symbol": vt, "patch": patch, "selected": False,
+                     "weight": None, "entry_price": entry_price})
+        selection_input.append((vt, vt, auction_pct, str(patch["point"])))
+    selected, decisions = execution.select_basket_keys(
+        selection_input, sole_only_points={pair_rule.PAIR_POINT},
+        capital_blocked=capital_blocked)
+    weights = {key: 1.0 / len(selected) for key in selected} if selected else {}
+    for row in rows:
+        vt = str(row["vt_symbol"])
+        if vt in decisions:
+            row["patch"]["status"] = decisions[vt]
+            row["entry_price"] = None
+            continue
+        if vt in weights:
+            row["selected"] = True
+            row["weight"] = weights[vt]
+            row["patch"]["weight"] = weights[vt]
+    return rows
+
+
 def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dict[str, object]:
     from alphaagent.data_sources.akshare_adapter import (AkShareAdapter,
     count_fresh_spot_items)
@@ -231,136 +321,41 @@ def _scan_once(today: date, pool: list[dict[str, object]], now: datetime) -> dic
         return {"status": "skipped", "message": "现货快照非今日数据"}
 
     signals = repository.load_signal_map(today)
-    # v7.1 动态口诀组:当前组启用哪组,哪组的候选才触发(另一组候选只展示;
-    # both=双开;无物化兜底 both)。判定读 service 进程缓存(1h),不每跳打库。
+    # 当前启用组只负责选票;前二名单与触发价和盘后/回测共用,不再按首触时刻竞争。
     from alphaagent.server.services.high_relay import service as hpr_service
     grp = str(hpr_service.current_dyn_group().get("group") or "both")
-    access = _prepare_pool_access(pool, items, grp)
-    touched = entered = auction_skipped = 0
-    writes: list[tuple[str, dict[str, object]]] = []
-    touches: list[tuple[str, dict[str, object], object, float]] = []
-    # 同日只买首触一只;跨日仅同票持仓阻止重复买,其他股票不互斥。
-    open_by_code = {str(sig["vt_symbol"]): sig
-                    for sig in repository.load_open_entry_signals()}
-    day_has_entry = any(sig.get("entry_price") is not None for sig in signals.values())
-
-    for entry in pool:
-        vt = str(entry["vt_symbol"])
-        acc = access[vt]
-        original_ok = bool(acc["original_ok"])
-        original_candidate = bool(acc["original_candidate"])
-        pair_candidate = bool(acc["special_candidate"])
-        if not original_candidate and not pair_candidate:
-            continue  # 雷达票、静态回避和未启用组候选不写交易信号
-        special = pair_candidate and not original_ok
-        if special:
-            strong_ok, weak_ok = True, False
-            scan_entry = acc["scan_entry"]
-        else:
-            strong_ok = bool(acc["strong_ok"])
-            weak_ok = bool(acc["weak_ok"])
-            scan_entry = acc["scan_entry"]
-        if special:
-            point, level = str(acc["special_point"]), "A"
-        elif weak_ok:
-            point, level = str(entry["weak_point"]), "A"
-        else:
-            point = str(entry.get("point") or "—")
-            level = str(entry.get("level") or "—")
-        patch: dict[str, object] = {
-            "name": entry.get("name"), "group4": entry.get("group4"),
-            "point": point, "level": level,
-            "prev_close": entry.get("prev_close"),
-            "limit_price": entry.get("limit_price"),
-            "rules_version": contracts.HPR_RULES_VERSION,
-        }
-        item = items.get(vt)
-        if item is None:
-            continue
+    capital_blocked = any(sig["trade_date"] < today
+                          for sig in repository.load_open_entry_signals())
+    candidates = _basket_candidates(pool, items, grp, capital_blocked=capital_blocked)
+    touched = entered = auction_skipped = writes = 0
+    for row in candidates:
+        vt = str(row["vt_symbol"])
         sig = signals.get(vt)
         status = str(sig.get("status")) if sig else "watching"
-        if status in _TERMINAL_STATUSES:
+        if status in _TERMINAL_STATUSES or (sig and sig.get("entry_price") is not None):
             continue
-        last_price = _num(item.get("last_price"))
-        open_price = _num(item.get("open_price"))
+        item = items.get(vt) or {}
         volume = _num(item.get("volume")) or 0.0
-        if volume <= 0 or last_price is None or last_price <= 0:
+        if volume <= 0:
             continue
-        prev_close = float(entry["prev_close"])
-        limit_price = float(entry["limit_price"])
-        patch["last_price"] = last_price
-        patch["change_pct"] = round((last_price / prev_close - 1) * 100, 3)
-
-        if status == "watching" and (sig is None or sig.get("auction_pct") is None):
-            if open_price and open_price > 0:
-                auction_pct = round((open_price / prev_close - 1) * 100, 2)
-                patch["auction_pct"] = auction_pct
-                if special:
-                    if not bool(acc["special_ok"]):
-                        patch["status"] = "skipped_auction"
-                        auction_skipped += 1
-                        writes.append((vt, patch))
-                        continue
-                    patch["point"] = str(acc["special_point"])
-                    patch["level"] = "A"
-                else:
-                    term = _first_jump_status(scan_entry, auction_pct,
-                                              strong_ok=strong_ok, weak_ok=weak_ok)
-                    if term is not None:
-                        patch["status"] = term
-                        auction_skipped += 1
-                        writes.append((vt, patch))
-                        continue
-                    point, level = _point_after_auction(
-                        entry, auction_pct, weak_ok=weak_ok, point=point,
-                    )
-                    patch["point"] = point
-                    patch["level"] = level
-        if status == "watching" and last_price >= limit_price - 1e-6:
-            # 先记录真实发现触板的时刻,不在池遍历中直接成交。
-            touch_time = (sig or {}).get("touched_at") or now
-            patch["touched_at"] = touch_time
-            touches.append((vt, patch, touch_time, limit_price))
+        patch = dict(row["patch"])
+        entry_price = row.get("entry_price")
+        if row.get("selected") and entry_price is not None:
+            patch.update(status="entered", entry_price=entry_price, entry_time=now,
+                         touched_at=(sig or {}).get("touched_at") or now)
             touched += 1
-        else:
-            writes.append((vt, patch))
-
-    if touches:
-        free_touches = []
-        for vt, patch, touch_time, limit_price in touches:
-            prior = open_by_code.get(vt)
-            if prior is not None and prior["trade_date"] < today:
-                patch["status"] = execution.SKIPPED_HOLDING
-                writes.append((vt, patch))
-            else:
-                free_touches.append((vt, patch, touch_time, limit_price))
-        touches = free_touches
-    if touches and day_has_entry:
-        for vt, patch, _, _ in touches:
-            patch["status"] = execution.SKIPPED_LATER
-            writes.append((vt, patch))
-    elif touches:
-        winner, _ = execution.choose_first_touch(
-            [(vt, touch_time) for vt, _, touch_time, _ in touches])
-        for vt, patch, _, limit_price in touches:
-            if winner is None:
-                patch["status"] = execution.SKIPPED_TIMING
-            elif vt == winner:
-                patch.update(status="entered", entry_price=limit_price, entry_time=now)
-                entered += 1
-            else:
-                patch["status"] = execution.SKIPPED_LATER
-            writes.append((vt, patch))
-
-    for vt, patch in writes:
+            entered += 1
+        elif patch.get("status") in ("skipped_auction", "skipped_gap"):
+            auction_skipped += 1
         repository.upsert_signal(today, vt, **patch)
+        writes += 1
     alerts = _scan_holdings(today, items, now)
     _save_run(today, now, status="ok", pool_count=len(pool),
               touched_count=touched, entered_count=entered, spot_active_symbols=fresh,
               message=f"口诀组={grp} 池 {len(pool)} / 新触发 {touched} / 新买入 {entered} / "
-                      f"竞价回避 {auction_skipped} / 写 {len(writes)} / 持仓提示 {alerts}")
+                      f"竞价回避 {auction_skipped} / 写 {writes} / 持仓提示 {alerts}")
     return {"status": "ok", "group": grp, "pool": len(pool), "touched": touched,
-            "entered": entered, "writes": len(writes), "sell_alerts": alerts}
+            "entered": entered, "writes": writes, "sell_alerts": alerts}
 
 
 def holding_boards(sig: dict[str, object]) -> int:

@@ -31,14 +31,14 @@ const POINT_BADGES: Record<string, { label: string; className: string }> = {
   S3: { label: "S3·奇兵", className: "bg-emerald-500/15 text-emerald-500" },
 };
 
-/** 日篮收益 = Σ(仓位 × 个股 E3) ÷ Σ仓位;仓位占用行不进收益;没有可计的票 → null */
-export function basketReturn(trades: HprLedgerTrade[]): number | null {
+/** 完整日篮=Σ(既定仓位×E3),未触发名额留现金;筛选子集时才按剩余仓位归一 */
+export function basketReturn(trades: HprLedgerTrade[], normalize = false): number | null {
   const weighted = trades
     .filter((t) => t.ret_pct != null && !t.overlap)
     .map((t) => [t.weight ?? 1, t.ret_pct as number] as const);
   const weightSum = weighted.reduce((sum, [w]) => sum + w, 0);
   return weightSum > 0
-    ? weighted.reduce((sum, [w, r]) => sum + w * r, 0) / weightSum
+    ? weighted.reduce((sum, [w, r]) => sum + w * r, 0) / (normalize ? weightSum : 1)
     : null;
 }
 
@@ -80,7 +80,7 @@ export function HprLedgerView({
             || (t.name ?? "").toLowerCase().includes(kw),
           );
         if (!trades.length) return null;
-        return { day, trades, ret: basketReturn(trades), filtering };
+        return { day, trades, ret: basketReturn(trades, filtering), filtering };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [ledgerDays, pointFilter, keyword]);
@@ -107,7 +107,7 @@ export function HprLedgerView({
     <section aria-label="高位接力历史交割单" className="rounded-lg border">
       <div className="border-b px-4 py-2 text-xs text-muted-foreground">
         回测模拟口径(非实盘):<span className="text-foreground">动态口诀组纪律——每月自动切换启用组(近一年哪组赚得多用哪组),当月未启用组的命中不成交</span>(2020-01~07 双开期两组都出手/2020-08~2023-08 弱市组 K 系/2023-09 起强市组八条)
-        ;同日候选按今开%取前2只等权买入(各1/2,只有1只时满仓),S1 只在独占日出手、有其它候选时让位,买入价=涨停价;买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;同日按今开%选前二,不再依赖首触时刻;任何仓位未完全释放(含尾盘卖出日当天)不开新仓,当日候选标「仓位占用」灰行仅供参考。主回测只列入选成交,实时前推成交随产品上线逐日沉淀。
+        ;9:25全部合规候选按今开%取前2只各占1/2(只有1只候选时满仓),未触发名额留现金不递补,S1 只在独占日出手、有其它候选时让位,严格突破+9%按首个可报价买入(开盘高于触发价按开盘价);买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘、其余尾盘卖(15日兜底);提前跑只看连板高度:8板以上偏弱开竞价卖、6板以上不是深开盘中破-8%立马卖;收益=E3卖出纪律口径。普通口诀、通用组与奇兵只负责选票;首触时刻仅展示,不参与成交;任何仓位未完全释放(含尾盘卖出日当天)不开新仓,当日候选标「仓位占用」灰行仅供参考。主回测只列入选成交,实时前推成交随产品上线逐日沉淀。
       </div>
       <div className="border-b px-4 py-2 text-[11px] text-muted-foreground">
         日篮收益 = Σ(仓位 × 个股 E3);例如 50%×+9.00% + 50%×+17.14% = +13.07%。

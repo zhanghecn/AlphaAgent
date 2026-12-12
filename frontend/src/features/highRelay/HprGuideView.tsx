@@ -193,7 +193,7 @@ export function HprGuideView() {
             {(rules.common_cheat_rows ?? []).map((r) => renderCheatRow(r, "通用组"))}
             <tr className="border-b-2 border-muted/40">
               <td className="py-1 pr-3 text-[11px] font-semibold text-emerald-500/90" colSpan={8}>
-                通用组 · 奇兵（常开但不参加月组投票；所有口诀同池,同日第一个触板者买入,收益并入统一成交清单）
+                通用组 · 奇兵（常开但不参加月组投票；所有口诀同池,9:25先按今开选前二,严格突破+9%才成交）
               </td>
             </tr>
             {(rules.special_cheat_rows ?? []).map((r) => renderCheatRow(r, "奇兵"))}

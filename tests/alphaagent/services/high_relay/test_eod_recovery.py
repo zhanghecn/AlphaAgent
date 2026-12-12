@@ -126,10 +126,10 @@ def test_backfill_missing_pool_signal_ignores_radar_and_existing_rows(
     assert writes == []
 
 
-def test_backfill_two_touches_uses_shared_first_touch_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_backfill_two_candidates_uses_same_top2_and_open9_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = [
         _entry(),
-        _entry("600000.SSE", point="S1", auction_gate="today_0_4", pair_candidate=True),
+        _entry("600000.SSE", point="B1", auction_gate="today_0_4"),
     ]
     signals: dict[str, dict[str, object]] = {}
     monkeypatch.setattr(eod_finalize.repository, "load_pool", lambda _date: pool)
@@ -153,8 +153,11 @@ def test_backfill_two_touches_uses_shared_first_touch_rule(monkeypatch: pytest.M
 
     assert created == 2
     assert signals["600000.SSE"]["status"] == "entered"
-    assert signals["600000.SSE"]["point"] == "S1"
-    assert signals["603006.SSE"]["status"] == "skipped_later"
+    assert signals["600000.SSE"]["entry_price"] == 10.91
+    assert signals["600000.SSE"]["weight"] == 0.5
+    assert signals["603006.SSE"]["status"] == "entered"
+    assert signals["603006.SSE"]["entry_price"] == 10.91
+    assert signals["603006.SSE"]["weight"] == 0.5
 
 
 def test_backfill_s3_uses_two_board_mean_and_numeric_high_group(

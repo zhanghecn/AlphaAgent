@@ -12,10 +12,9 @@
 - 开盘档与 hpr「今天开」同一把尺:顶格 ≥9.5 / 高开 ≥3 / 平开 ≥0 / 低开 ≥-5 / 深低开 <-5。
 - 结果:封板=收盘涨停(晋级到 N+1 板);炸板=盘中触及涨停价但收盘未封;断板=全天未触板;
   停牌/无当日日线单列,不进竞价统计。
-- 收益(E3)(主人 2026-12-07「结果列只看几板,看不清实际涨到哪」):梯队里今开<9.5%、
-  当天触板且非全天一字的票,按涨停价买入、走产品卖出纪律 exit_rules.e3_exit(与回测/实时记账同一实现)的收益%;
-  未触板=打不进、全天一字=买不进、今开≥9.5%=顶格回避,均不算;数据尾部未走完=持有中。
-  逐票、分组、当日、月度条四层都给「均收益」= 当日可买且已完结票的 E3 均值。
+- 收益(E3):梯队里今开<9.5%、盘中严格突破+9%的票,按首个可报价买入(开盘已高于触发价
+  则按开盘价),走产品卖出纪律 exit_rules.e3_exit;未突破+9%=打不进、今开≥9.5%=顶格回避,
+  均不算;数据尾部未走完=持有中。封板/炸板/断板仍按涨停价判定,与+9%入场分开。
 - 月度情绪条(month_sentiment):当月每个交易日的梯队摘要(不含逐票),交割单月份联动,
   看哪些天有成交、当天情绪如何;整月一次算,与单日接口逐项同口径。
 """
@@ -36,6 +35,7 @@ from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import contracts, pool as pool_mod
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
+from alphaagent.server.services.first_relay.execution import open9_entry
 
 _LOOKBACK_CAL_DAYS = pool_mod._LOOKBACK_CAL_DAYS  # 300:与 compute_pool 同窗,连板资格(pos>=5)口径一致
 _SHORT_CAL_DAYS = 20   # 候选粗筛窗口:保证信号日前有上一根日线(跨小长假也够)
@@ -50,8 +50,8 @@ CALIBER = ("情绪=当日二接三、三接四及以上(昨日收盘≥2连板)�
            "竞价=今开÷昨收-1(日线口径,与交割单竞价列一致);"
            "封板=收盘涨停(晋级),炸板=盘中触涨停价未封,断板=全天未触板;"
            "档位:顶格≥9.5/高开≥3/平开≥0/低开≥-5/深低开<-5;"
-           "收益(E3)=今开<9.5%、当日触板且非全天一字的票按涨停价买入、按产品卖出纪律卖出的收益"
-           "(与交割单同一实现),顶格/未触板/全天一字不计,未完结=持有中,均收益只计已完结")
+           "收益(E3)=今开<9.5%且严格突破+9%的票按首个可报价买入(跳空按开盘价)、按产品卖出纪律退出;"
+           "未突破+9%/顶格不计,未完结=持有中,均收益只计已完结;封板/炸板/断板仍按涨停价判定")
 
 
 def open_bucket(pct: float) -> str:
@@ -86,7 +86,7 @@ def _e3_trade(after: pd.DataFrame, sealed: bool, n_board: int, buy: float) -> di
     """假设买入日按涨停价打进去,走产品卖出纪律(exit_rules.e3_exit,与回测/实时记账同一实现)。
 
     after = 该票买入日之后的日线(derive_daily 过,按日期升序),最多看 MAX_HOLD_DAYS 根;
-    数据尾部不足 = 持有中(e3_unfinished=True)。买价 = 当日涨停价,与回测事件口径一致。
+    数据尾部不足 = 持有中(e3_unfinished=True)。买价 = 严格突破+9%的首个可报价,与回测事件口径一致。
     """
     days = [
         ExitDay(open=float(r.open_price), low=float(r.low_price), close=float(r.close_price),
@@ -113,7 +113,7 @@ def build_ladder(window_bars: pd.DataFrame, prev: pd.Timestamp, ts: pd.Timestamp
     window_bars 须含 vt_symbol/trade_date/open/high/low/close/volume/turnover_rate
     列(derive_daily 输入契约);连板数/涨停价/触板全部走 pool.derive_daily。
     当日无日线(停牌或未入库)的票保留行,suspended=True、竞价为空。
-    当日之后的日线用来算收益(E3):今开<9.5%、触板且非全天一字的票按涨停价买入、按卖出纪律退出。
+    当日之后的日线用来算收益(E3):今开<9.5%且严格突破+9%的票按实际触发价买入、按卖出纪律退出。
     返回 (梯队行, {"mkt_lim_prev": 信号日涨停家数})——后者与池的 mkt_lim_tm1 同一资格口径
     (新股不足 5 根日线不计),粗筛多算的在这里被剔回。
     """
@@ -149,14 +149,16 @@ def build_ladder(window_bars: pd.DataFrame, prev: pd.Timestamp, ts: pd.Timestamp
         one_word = bool(bar["one_word"])
         touched = sealed or bool(bar["touch"])
         turn = bar["turnover_rate"]
-        buy = round(float(bar["limit_price"]), 2)
-        # 收益(E3):今开<9.5%、触板且非全天一字才可买(与回测/实时同一执行口径)
+        limit_price = round(float(bar["limit_price"]), 2)
+        entry_value = open9_entry(float(bar["open_price"]), float(bar["high_price"]), prev_close)
+        buy = round(float(entry_value), 2) if entry_value is not None else None
+        # 收益(E3):今开<9.5%且严格突破+9%才可买;涨停价只用于封板/连板结果判定
         e3 = (_e3_trade(forward.get(code, _EMPTY), sealed, int(row.streak), buy)
-              if pct < contracts.TODAY_CAP and touched and not one_word else dict(_NO_E3))
+              if pct < contracts.TODAY_CAP and buy is not None and not one_word else dict(_NO_E3))
         entry.update({
             "suspended": False,
             "prev_close": round(prev_close, 2),
-            "limit_price": buy,
+            "limit_price": limit_price,
             "open_price": round(float(bar["open_price"]), 2),
             "auction_pct": pct,
             "open_bucket": open_bucket(pct),

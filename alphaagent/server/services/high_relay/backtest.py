@@ -3,10 +3,9 @@
 口径 = 打板口诀卡八条(源自连板链组合方案 A1~D2 七方案(2026-09-25 定稿,汇总/连板链组合总结.md),v6.11 拆 C3 后八条),
 事件构建逐行对齐研究脚本 relay_research.py build_events:
 - 事件 = 普通口诀昨日收盘恰好 N 连板(N=2/3);S3 另补建三高位入选的 N>=4 候选,
-  今日盘中触涨停价(最高≥涨停价)且非一字全天(T字含在内);买价 = 涨停价(=昨收×1.10 四舍五入到分);
-  样本自 2020-01 起
-- 打标 = 链式八方案(链档条件 + 今天开窗——回测里竞价已知,与研究打标完全一致;
-  开盘≥9.5% 顶格一律不命中=正常开盘口径)
+  今日盘中严格突破+9%时按首个可报价买入(开盘已高于触发价按开盘价);样本自 2020-01 起
+- 9:25 先从全部合规候选按今开选前二,未触发名额留现金,不按最终触发名单递补;
+  开盘≥9.5% 顶格一律不命中=正常开盘口径
 - 收益主算法(E0/锚点口径) = 持有到首次不再涨停日收盘,15 个交易日兜底;
   胜率 = 次日收盘收益≥0(研究「好票」口径:炸板次日涨回=好票,恰平也算);未完不进统计
 - 产品卖出纪律(E3,v7.36,实现=exit_rules.e3_exit,与实时记账共用) = 买入日次日起每天
@@ -14,7 +13,7 @@
   其余情形尾盘(收盘价)卖;15 个交易日兜底。两个提前跑只看连板高度:8 板以上偏弱开(开盘<+3%)
   →竞价直接卖;6 板以上非深开(>-5%)盘中跌破昨收 -8%→立马卖。炸板与封住从次日起同一套判定
 - 执行口径 = E0(持有到断板,收盘) vs E3(E0+跌停顺延+两条提前跑)对比;
-  链式方案无首刻过滤(研究口径=触板即买),触板时刻表不再参与判定
+  链式方案不靠首触时刻选股,首触时刻表只作展示;9:25前二未触发留现金不递补
 统计口径: avg_pct=次日收%均值;win=次日收%≥0占比(=研究好票率);bw_pct=持有到断板均值;
 bw_median=中位;e3_pct/e3_win=产品卖出纪律口径;锚点数字=研究定稿。
 双口径(v6.1):点成绩/锚点/分年=全信号研究口径(信号质量与资金占用无关);
@@ -37,6 +36,7 @@ from alphaagent.server.services.high_relay import (
     contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
+from alphaagent.server.services.first_relay.execution import open9_entry, trigger_9pct
 
 REPLAY_START = pd.Timestamp("2023-01-01")   # 报告主统计起点(强市组锚点窗口,不变)
 EVENTS_START = pd.Timestamp("2020-01-01")   # 事件回放起点(v7.1 题库扩弱市组:20-22段出K系题)
@@ -57,6 +57,10 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     bars 传入时附 pose_cases(地基姿态案例K线窗,规则页四宫格图解用,v6.10)。
     v7.1:E 含 2020 起事件(题库弱市组段)——主统计仍过滤回 2023+(强市锚点零漂移),
     弱市组单独出 K 系分口诀 summary(2023+段)+ weak_era(20-22 段合计锚点)。"""
+    selection_all = E.attrs.get("candidate_events")
+    E.attrs = {}  # attrs中的DataFrame不能随切片流入pd.concat(会比较布尔值而报错)
+    if not isinstance(selection_all, pd.DataFrame):
+        selection_all = E
     done_all = E[~E["未完"]].copy()
     # 弱市时代段(2020~2022):弱市组定型样本,出 weak_era 锚点;不再进主统计
     weak_era = done_all[done_all["买入日"] < REPLAY_START]
@@ -91,8 +95,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         "rules_version": contracts.HPR_RULES_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "coverage": coverage,
-        "caliber": ("日线口径:昨日恰好2/3连板,当日最高价触涨停价(=昨收×1.10)按涨停价买,"
-                    "一字全天不开排除(T字可买);E0=持有到首次断板日收盘(15日兜底,锚点口径),"
+        "caliber": ("日线口径:昨日恰好2/3连板,盘中严格突破+9%按首个可报价买入(开盘高于触发价按开盘价),"
+                    "9:25全部合规候选先按今开选前二,未触发名额留现金不递补,开盘≥9.5%顶格不命中;"
                     "E3=买入次日起每天只看尾盘:涨停继续拿、封死跌停卖不出去顺延次日尾盘"
                     "(顺延日同样看这三条)、其余尾盘按收盘价卖;"
                     "提前跑只看连板高度:8板以上偏弱开(开盘<+3%)竞价直接卖,"
@@ -154,9 +158,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     through_month = pd.Timestamp(data_end).strftime("%Y-%m") if pd.notna(data_end) else None
     month_states = contracts.dyn_month_states(dyn_trades, through_month=through_month)
     payload["dyn_month_states"] = month_states
-    # v7.40 所有口诀只负责选票,同一天真实触板后才竞争一个成交名额。
-    # 不同股票跨日不互斥;同票持仓未退出不重复买,不再捆绑跨日全仓限制。
-    # 不再存在“原口诀候选优先”:同票多口诀先确定归属,跨票谁先触板谁成交。
+    # v7.47 所有口诀只负责产生9:25候选;先按今开选前二,再等待+9%触发。
+    # 未触发名额留现金,不按最终触发名单递补;任何旧仓未释放时整篮不开。
     original_hits = done_all[(done_all["方案点"] != "—")
                              | (done_all["弱口诀"] != "—")].copy()
 
@@ -165,30 +168,30 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         wk = str(row["弱口诀"]) if row["弱口诀"] == row["弱口诀"] else "—"
         return contracts.dyn_take_point(st, str(row["方案点"]), wk, row.get("方案子项"))
 
-    take = done_all.apply(_dyn_take, axis=1)
-    _avoid_mask = done_all["回避"].fillna(False).astype(bool)
+    take = selection_all.apply(_dyn_take, axis=1)
+    _avoid_mask = selection_all["回避"].fillna(False).astype(bool)
     take = take.where(~_avoid_mask, "")
-    if "S1候选" not in done_all.columns:
-        done_all["S1候选"] = False
-    if "S3候选" not in done_all.columns:
-        done_all["S3候选"] = False
-    s1_hit = done_all["S1候选"].fillna(False).astype(bool)
-    s3_hit = done_all["S3候选"].fillna(False).astype(bool)
-    special_points = pd.Series("", index=done_all.index, dtype=str)
+    if "S1候选" not in selection_all.columns:
+        selection_all["S1候选"] = False
+    if "S3候选" not in selection_all.columns:
+        selection_all["S3候选"] = False
+    s1_hit = selection_all["S1候选"].fillna(False).astype(bool)
+    s3_hit = selection_all["S3候选"].fillna(False).astype(bool)
+    special_points = pd.Series("", index=selection_all.index, dtype=str)
     special_points.loc[s3_hit] = ladder_rule.TRIPLE_POINT
     special_points.loc[s1_hit] = pair_rule.PAIR_POINT  # 同票双奇兵保留S1归属，零历史漂移
     special_mask = special_points.ne("") & ~_avoid_mask
     special_points = special_points.where(~_avoid_mask, "")
 
     def _candidate_frame(mask: pd.Series, points: pd.Series) -> pd.DataFrame:
-        frame = done_all[mask].copy()
+        frame = selection_all[mask].copy()
         frame["方案点"] = points[mask]
         return frame
 
     combined_points = take.where(take != "", special_points)
     combined_candidates = _candidate_frame((take != "") | special_mask, combined_points)
-    # v7.43 成交模型:同日多候选不再依赖首触时刻,按今开%取前2只等权;
-    # 只有1只时满仓,同票持仓未退不重复买。完全由日线决定,历史可复现。
+    # v7.47 成交模型:输入含未触发的完整9:25候选,先按今开选前二;
+    # 只有真正突破+9%的入选票才成交,未触发名额留现金,杜绝事后补位。
     executed, decisions = execution.basket_replay(
         combined_candidates, sole_only_points={"S1"})
     base_candidates = _candidate_frame(take != "", take)
@@ -213,7 +216,7 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     ]
     special_hit_frames = []
     for point, hit_mask in ((pair_rule.PAIR_POINT, s1_hit), (ladder_rule.TRIPLE_POINT, s3_hit)):
-        special = done_all[hit_mask].copy()
+        special = done_all[hit_mask.reindex(done_all.index, fill_value=False)].copy()
         special["方案点"] = point
         special["方案子项"] = ""
         special["弱口诀"] = "—"
@@ -232,8 +235,8 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
     payload["stat_rows"] = _stat_rows(payload["koujue_trades"])
 
     # 全开对照也走同一触板竞争器,只取消强弱月组过滤,不另建收益口径。
-    weak_all = done_all["弱口诀"].fillna("—").astype(str)
-    open_points = weak_all.where(weak_all != "—", done_all["方案点"].astype(str))
+    weak_all = selection_all["弱口诀"].fillna("—").astype(str)
+    open_points = weak_all.where(weak_all != "—", selection_all["方案点"].astype(str))
     open_points = open_points.where(open_points != "—", "").where(~_avoid_mask, "")
     open_combined_points = open_points.where(open_points != "", special_points)
     open_candidates = _candidate_frame((open_points != "") | special_mask, open_combined_points)
@@ -278,7 +281,7 @@ def assemble_report(E: pd.DataFrame, bars: pd.DataFrame | None = None) -> dict[s
         "not_selected": sum(s == execution.SKIPPED_NOT_SELECTED for s in decisions.values()),
         "touch_from": touch_days[0].isoformat() if touch_days else None,
         "touch_to": touch_days[-1].isoformat() if touch_days else None,
-        "note": "同日候选按今开%取前2只等权(各1/2),只有1只时满仓;S1只在独占日出手,有其它候选时让位;任何仓位未完全释放(含尾盘卖出日当天)不开新仓,当日候选标仓位占用;完全由日线决定,不依赖首触时刻",
+        "note": "9:25全部合规候选按今开%取前2只固定仓位(只有1只候选时满仓),严格突破+9%才成交;未触发名额留现金不递补;S1只在独占日出手;任何仓位未完全释放不开新仓",
     }
     if bars is not None:
         payload["pose_cases"] = _pose_cases(E, bars)
@@ -457,11 +460,10 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         bars[f"n{k}_is_dnlim"] = g["is_dnlim"].shift(-k)
         bars[f"n{k}_open_dnlim"] = g["open_dnlim"].shift(-k)
 
-    # 事件 = 昨日恰好 2/3 连板 × 当日触板 × 非一字全天(研究 ev_mask 口径);
-    # v7.1 起回放 2020-01(题库弱市组段),报告主统计在 assemble_report 过滤回 2023+
-    # 原事件=昨日2/3连板；S3 额外只补入已通过梯队与竞价门的四板及以上候选。
+    # 决策事件保留全部二/三接及S3候选(含未触发),供9:25日篮先选前二;
+    # 返回给研究/题库的E稍后只保留真正突破+9%的事件,杜绝事后按触板名单补位。
     ev_mask = ((bars["streak_prev"].isin([2, 3]) | triple_event_mask)
-               & bars["touch"] & (bars["trade_date"] >= EVENTS_START) & (~bars["one_word"]))
+               & (bars["trade_date"] >= EVENTS_START) & (~bars["one_word"]))
     ev = bars[ev_mask]
     ctx = pool_mod.make_ctx(bars)
 
@@ -483,6 +485,15 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
                    else f"{n_board}接{n_board + 1}") + ("阳" if yang else "阴"))
         buy_open = round((float(cols["open_price"][i])
                           / float(cols["prev_close"][i]) - 1) * 100, 2)
+        prev_close = float(cols["prev_close"][i])
+        open_price = float(cols["open_price"][i])
+        high_price = float(bars["high_price"].iat[i])
+        limit_price = round(float(cols["limit_price"][i]), 2)
+        trigger_price = trigger_9pct(prev_close)
+        potential_buy = (round(max(open_price, trigger_price), 2)
+                         if open_price < limit_price - 1e-9 else np.nan)
+        entry_value = open9_entry(open_price, high_price, prev_close)
+        buy = round(float(entry_value), 2) if entry_value is not None else np.nan
         code = str(bars["vt_symbol"].iat[i])
         td = pd.Timestamp(cols["trade_date"][i])
         triple = triple_candidates.get((code, td))
@@ -497,7 +508,6 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             b1_f_turn_ratio=rec.get("b1_f_turn_ratio"))
         point = str(scheme["no"]) if scheme else "—"
         point_sub = str(scheme.get("sub") or "") if scheme else ""
-        buy = round(float(cols["limit_price"][i]), 2)
         weak = pool_mod.tag_weak(
             group4, rec.get("b1_open"), rec.get("b2_open"),
             rec.get("b3_open"), auction_pct=buy_open, b1_turn=rec.get("b1_turn"),
@@ -506,16 +516,16 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             prev_wave60=rec.get("prev_wave60"), dist_h60=rec.get("dist_h60"),
             b1_type=rec.get("b1_type"), b2_type=rec.get("b2_type"),
             b3_type=rec.get("b3_type"), dist_ma10=rec.get("dist_ma10"),
-            buy_price=buy, b1_f_turn_ratio=rec.get("b1_f_turn_ratio"))
+            buy_price=potential_buy, b1_f_turn_ratio=rec.get("b1_f_turn_ratio"))
         avoid = pool_mod.static_avoid(point, group4, rec.get("b1_open"),
                                       rec.get("b2_open"), rec.get("pre3_pct"),
-                                      buy_price=buy, n_board=n_board,
+                                      buy_price=potential_buy, n_board=n_board,
                                       b2_turn=rec.get("b2_turn"),
                                       b3_turn=rec.get("b3_turn"))
         if triple is not None and not avoid and n_board == 3:
             avoid = pool_mod.static_avoid(
                 ladder_rule.TRIPLE_POINT, group4, rec.get("b1_open"), rec.get("b2_open"),
-                rec.get("pre3_pct"), buy_price=buy, n_board=n_board,
+                rec.get("pre3_pct"), buy_price=potential_buy, n_board=n_board,
                 b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
         pair = pair_leaders.get(pd.Timestamp(cols["trade_date"][i_last])) if n_board == 3 else None
         d1_candidate = bool(pair and pair["vt_symbol"] == code
@@ -524,28 +534,28 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         n1c = bars["n1_close"].iat[i]
         n1o = bars["n1_open"].iat[i]
         # E0 持有到断板: 次日(T+1)起首个不再涨停日收盘卖,15 日兜底
+        triggered = buy == buy
         exit_e0, hold_days = np.nan, None
-        exit_idx: int | None = None
-        capped = False
         for k in range(1, MAX_K + 1):
+            if not triggered:
+                break
             v = bars[f"n{k}_is_lim"].iat[i]
             c = bars[f"n{k}_close"].iat[i]
             if c != c:
                 break
             if not bool(v):
                 exit_e0, hold_days = c, k
-                exit_idx = i + k
                 break
-        if exit_e0 != exit_e0 and bars[f"n{MAX_K}_close"].iat[i] == bars[f"n{MAX_K}_close"].iat[i]:
+        if triggered and exit_e0 != exit_e0 and bars[f"n{MAX_K}_close"].iat[i] == bars[f"n{MAX_K}_close"].iat[i]:
             exit_e0, hold_days = bars[f"n{MAX_K}_close"].iat[i], MAX_K
-            exit_idx = i + MAX_K
-            capped = True
         unfinished_e0 = exit_e0 != exit_e0
         # E3 产品卖出纪律(exit_rules.e3_exit 唯一实现,与 eod_finalize 共用):
         # 买入日次日起每天只看尾盘——涨停继续拿/封死跌停卖不出去顺延次日尾盘/其余收盘卖;
         # 8 板以上偏弱开竞价卖、6 板以上非深开盘中破昨收 -8% 立马卖(只看连板高度)。
         exit_days: list[ExitDay] = []
         for k in range(1, MAX_K + 1):
+            if not triggered:
+                break
             kc = bars[f"n{k}_close"].iat[i]
             if kc != kc:
                 break
@@ -557,8 +567,8 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
                 limit_up=bool(bars[f"n{k}_is_lim"].iat[i]),
                 limit_down=bool(bars[f"n{k}_is_dnlim"].iat[i]),
                 open_at_limit_down=bool(bars[f"n{k}_open_dnlim"].iat[i])))
-        e3 = e3_exit(sealed, n_board, exit_days)
-        if e3.unfinished:
+        e3 = e3_exit(sealed, n_board, exit_days) if triggered else None
+        if e3 is None or e3.unfinished:
             exit_e3, e3_date, e3_reason = np.nan, None, None
         else:
             exit_e3 = float(e3.price)
@@ -568,8 +578,15 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
         e3_exit_date = None
         if not unfinished and e3_date is not None:
             e3_exit_date = pd.Timestamp(bars["trade_date"].iat[e3_date]).date().isoformat()
+        if not triggered:
+            # 未突破+9%:仍是9:25候选,但没有买价/收益,不进研究和题库成交事件。
+            unfinished = unfinished_e0 = True
+            exit_e0 = exit_e3 = np.nan
+            hold_days = None
+            e3_date = e3_reason = e3_exit_date = None
         rows.append({
             "_bar_i": i,  # 决策日在 bars 中的行号(答题题库切K线窗口用;报告不读)
+            "_触发": triggered,
             "代码": code,
             "名称": str(name_map.get(code) or ""),
             "买入日": td,
@@ -580,12 +597,12 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             "阴阳": "阳" if yang else "阴",
             "方案点": point,
             "方案子项": point_sub,
-            "买入方式": "触板打板",
+            "买入方式": "严格突破+9%买入",
             "弱口诀": str(weak["no"]) if weak else "—",
             "弱子项": str(weak.get("sub") or "") if weak else "",
             "回避": avoid,
             "买价": buy,
-            "涨停价": round(float(cols["limit_price"][i]), 2),
+            "涨停价": limit_price,
             "买入开盘%": buy_open,
             "封住": sealed,
             "次日开%": round((n1o / buy - 1) * 100, 2) if n1o == n1o else np.nan,
@@ -631,14 +648,18 @@ def build_events() -> tuple[pd.DataFrame, pd.DataFrame]:
             "S3一板换手": triple["b1_turn"] if triple else None,
             "S3二板均开": round(float(triple["two_open_mean"]), 4) if triple else None,
         })
-    E = pd.DataFrame(rows)
-    if E.empty:
-        E = pd.DataFrame({"买入日": pd.Series(dtype="datetime64[ns]"),
-                          "E3%": pd.Series(dtype="float64"),
-                          "次日收%": pd.Series(dtype="float64")})
-    E["月"] = E["买入日"].dt.strftime("%Y-%m")
-    E["年"] = E["买入日"].dt.strftime("%Y")
-    E["胜"] = E["次日收%"] > 0
+    events = pd.DataFrame(rows)
+    if events.empty:
+        events = pd.DataFrame({"买入日": pd.Series(dtype="datetime64[ns]"),
+                               "E3%": pd.Series(dtype="float64"),
+                               "次日收%": pd.Series(dtype="float64"),
+                               "_触发": pd.Series(dtype="bool")})
+    events["月"] = events["买入日"].dt.strftime("%Y-%m")
+    events["年"] = events["买入日"].dt.strftime("%Y")
+    events["胜"] = events["次日收%"] > 0
+    E = events[events["_触发"].fillna(False)].copy()
+    # 完整候选只随 attrs 供 assemble_report 做9:25选篮;外部研究/题库仍拿触发事件表。
+    E.attrs["candidate_events"] = events
     return E, bars
 
 
@@ -707,21 +728,19 @@ def _stats(e: pd.DataFrame) -> dict[str, object]:
 
 
 def _basket_daily(executed: pd.DataFrame) -> pd.DataFrame:
-    """把当日入选的 1~2 只票折成一行日篮(权重和=1)。
+    """把当日实际触发的票折成一行日篮;未触发的入选名额留现金,权重不归一。
 
-    头部成绩/分年/月度/净值曲线读这份日篮:日收益=各票 E3% 按权重加权平均,
-    n=成交天数;分口诀明细仍读入选票逐笔。
+    头部成绩/分年/月度/净值曲线读这份日篮:日收益=Σ(9:25既定仓位×E3%),
+    n=有实际成交的天数;分口诀明细仍读入选票逐笔。
     """
     if not len(executed):
         return executed.copy()
     rows: list[pd.Series] = []
     for _, g_ in executed.groupby("买入日", sort=True):
         weights = pd.to_numeric(g_.get("weight"), errors="coerce")
-        if weights is None or weights.isna().all() or float(weights.sum()) <= 0:
-            weights = pd.Series(1.0 / len(g_), index=g_.index)
+        if weights is None or weights.isna().all():
+            weights = pd.Series(1.0 / len(g_), index=g_.index)  # 旧测试/旧物化=全部触发
         weights = weights.fillna(0.0)
-        total = float(weights.sum())
-        weights = weights / total if total > 0 else pd.Series(1.0 / len(g_), index=g_.index)
         row = g_.iloc[0].copy()
         for column in ("E3%", "次日收%", "持有到断板%", "封住"):
             if column not in g_.columns:
@@ -731,9 +750,7 @@ def _basket_daily(executed: pd.DataFrame) -> pd.DataFrame:
             if not bool(mask.any()):
                 row[column] = np.nan
                 continue
-            weight_sum = float(weights[mask].sum())
-            row[column] = (float((values[mask] * weights[mask]).sum()) / weight_sum
-                           if weight_sum > 0 else np.nan)
+            row[column] = float((values[mask] * weights[mask]).sum())
         points = sorted({str(v) for v in g_["方案点"] if str(v) != "—"})
         row["方案点"] = "+".join(points) if points else "—"
         row["代码"] = "+".join(str(v) for v in g_["代码"])
@@ -840,7 +857,7 @@ def _anchor_check(summary: dict[str, object]) -> dict[str, object]:
                   and abs(win_diff) <= tol["bw_win"])
         out[key] = {"n_diff": n_diff, "bw_diff": bw_diff, "win_diff": win_diff,
                     "pass": bool(passed)}
-    out["note"] = "锚点=研究定稿数字(E0持有到断板口径+次日胜率);差异应仅来自宇宙/数据口径微差与新增交易日"
+    out["note"] = "锚点=v7.47严格突破+9%全量实跑校准(E0持有到断板+次日胜率);与旧涨停价入场数字不混用"
     return out
 
 
@@ -869,7 +886,7 @@ def _case_gates(done: pd.DataFrame) -> list[dict[str, object]]:
             subs = (sub_df[subcol] if subcol in sub_df.columns
                     else pd.Series([""] * len(sub_df), index=sub_df.index))
             pairs = {(str(p), str(s or ""))
-                     for p, s in zip(sub_df[col], subs) if pd.notna(p)}
+                     for p, s in zip(sub_df[col], subs, strict=False) if pd.notna(p)}
         actual = sorted({p for p, _ in pairs})
         actual_subs = sorted({s for _, s in pairs if s})
         if expect == "out_any":
@@ -958,9 +975,8 @@ def _ledger_days(trades: pd.DataFrame, touch_map: dict | None = None) -> list[di
         weighted = [(float(t["weight"] or 0.0), float(t["ret_pct"]))
                     for t in items
                     if t["ret_pct"] is not None and not t["overlap"]]
-        weight_sum = sum(w for w, _ in weighted)
-        day_ret = (sum(w * r for w, r in weighted) / weight_sum
-                   if weight_sum > 0 else None)
+        # 未触发名额的现金收益为0,不能再按已触发仓位归一放大收益。
+        day_ret = sum(w * r for w, r in weighted) if weighted else None
         out.append({
             "trade_date": day.isoformat(),
             "trades": items,

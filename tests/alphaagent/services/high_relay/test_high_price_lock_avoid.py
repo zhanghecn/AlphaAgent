@@ -10,11 +10,12 @@
 - 天普股份 73.82×三板 1.09/1.72/1.44(实盘 -19%)为口诀源案例。
 """
 from alphaagent.server.services.high_relay import contracts
+from alphaagent.server.services.high_relay import live_scan
 from alphaagent.server.services.high_relay import pool as pool_mod
 
 
 def test_version() -> None:
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.46"
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.47"
 
 
 def test_avoid_hits_three_evidence_trades() -> None:
@@ -58,6 +59,17 @@ def test_boundary_exact_45_and_3() -> None:
                                  buy_price=45.00, n_board=3, b3_turn=2.99)
     assert pool_mod.static_avoid("C2", "三接四阳", 0, 0, 0,
                                  buy_price=50.00, n_board=3, b3_turn=3.00) == ""
+
+
+def test_live_rechecks_lock_with_actual_open9_entry_price() -> None:
+    # 昨收41.25时+9%触发价44.97(<45),今开45.05(+9.21%)使实际买价≥45,竞价后必须回避。
+    entry = {"vt_symbol": "A", "point": "B1", "group4": "二接三阴", "n_board": 2,
+             "actionable": True, "auction_gate": "today_0_9.5", "weak_point": "—",
+             "prev_close": 41.25, "limit_price": 45.38, "b2_turn": 2.0}
+    access = live_scan._prepare_pool_access(
+        [entry], {"A": {"open_price": 45.05, "last_price": 45.10}}, "strong")
+    assert access["A"]["original_candidate"] is False
+    assert access["A"]["original_ok"] is False
 
 
 def test_legacy_signature_still_empty() -> None:

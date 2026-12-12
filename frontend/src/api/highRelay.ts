@@ -2,8 +2,8 @@ import { apiClient } from "./client";
 
 // ── 高位接力打板(二接三/三接四/高位奇兵)产品线 API 契约 ──
 // 策略口径以后端 high_relay/contracts.py 与 /rules 契约为唯一事实源。
-// 买点 = 各口诀链区间与今开窗命中后,盘中触涨停价才买(没有低开直买);
-// 今开≥9.5%顶格不命中(正常开盘口径)。
+// 买点 = 9:25全部合规候选先按今开选前二,盘中严格突破+9%才买(跳空按开盘价);
+// 未触发名额留现金不递补;今开≥9.5%顶格不命中(正常开盘口径)。
 // 池 = 昨日2/3连板及高位奇兵梯队(雷达);强市八条+弱市K系按月切组,通用组=K5+B1·转温+奇兵S1/S3。
 
 export type HprPoint =
@@ -19,7 +19,8 @@ export type HprDynGroup = "weak" | "strong" | "both";
 export type HprStatus =
   | "watching" | "sealed_watch" | "entered" | "holding" | "pending_exit" | "closed"
   | "skipped_auction" | "skipped_gap" | "late_touch" | "no_trigger" | "skipped_priority"
-  | "skipped_holding" | "skipped_later" | "skipped_timing";
+  | "skipped_holding" | "skipped_later" | "skipped_timing"
+  | "not_selected" | "skipped_sole_only" | "skipped_capital";
 
 /** 口诀候选分支(实时候选2026-10-14):子项级——A1 有低开等强开/平开等温开两档,
  * 链重叠票(C2×A3·B3)/跨组(K2/K5)按竞价窗各走各条;首条=定型归属 */
@@ -85,6 +86,7 @@ export interface HprLiveEntry {
   opened: boolean | null;
   touched_at: string | null;
   entry_price: number | null;
+  weight?: number | null;        // 9:25前二既定仓位;未触发名额留现金
   entry_time: string | null;
   last_price: number | null;
   change_pct: number | null;
@@ -573,8 +575,8 @@ export interface HprSentimentEntry {
   streak_today: number;       // 封板则为晋级后的连板数,否则 0
   turnover_rate: number | null;
   suspended: boolean;         // 当日无日线(停牌或未入库)
-  /** 收益(E3):今开<9.5%、当日触板且非全天一字时,按涨停价买入、按产品卖出纪律退出的收益%;
-   *  顶格/未触板/全天一字=不买或买不进(null);数据尾部未走完=e3_unfinished */
+  /** 收益(E3):今开<9.5%且严格突破+9%时按首个可报价买入(跳空按开盘价)、按产品卖出纪律退出;
+   *  顶格/未突破+9%=不买(null);封板/炸板/断板仍按涨停价判定;数据尾部未走完=e3_unfinished */
   e3_ret_pct: number | null;
   e3_exit_date: string | null;
   e3_exit_reason: string | null;

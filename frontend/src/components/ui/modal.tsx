@@ -18,9 +18,18 @@ interface ModalProps {
   children: ReactNode;
   className?: string;
   ariaLabel?: string;
+  /** 默认点击遮罩关闭；需要连续操作的弹窗可关闭该行为，仍保留关闭键与 ESC。 */
+  closeOnOutsideClick?: boolean;
 }
 
-function Modal({ open, onOpenChange, children, className, ariaLabel }: ModalProps) {
+function Modal({
+  open,
+  onOpenChange,
+  children,
+  className,
+  ariaLabel,
+  closeOnOutsideClick = true,
+}: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handleKey = (event: KeyboardEvent) => {
@@ -35,7 +44,9 @@ function Modal({ open, onOpenChange, children, className, ariaLabel }: ModalProp
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm"
-      onClick={() => onOpenChange(false)}
+      onClick={() => {
+        if (closeOnOutsideClick) onOpenChange(false);
+      }}
     >
       <div
         role="dialog"

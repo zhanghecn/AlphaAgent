@@ -47,10 +47,17 @@ def test_ledger_day_uses_weighted_basket_return_and_keeps_both_rows():
     assert [t["weight"] for t in day["trades"]] == [0.5, 0.5]
 
 
+def test_half_filled_basket_keeps_other_half_cash_in_daily_and_ledger():
+    frame = pd.DataFrame([_row("A", "2024-08-01", 10.0, 0.5)])
+    daily = backtest._basket_daily(frame)
+    assert daily.iloc[0]["E3%"] == 5.0
+    days = backtest._ledger_days(frame)
+    assert days[0]["avg_ret_pct"] == 5.0
+    assert days[0]["trades"][0]["weighted_ret_pct"] == 5.0
+
+
 def test_ledger_shows_capital_blocked_row_without_touching_basket_return():
     """v7.46 仓位占用行:灰行展示、weight=None、不进日篮收益。"""
-    import numpy as np
-
     blocked = _row("X", "2024-08-01", 48.0, float("nan"))
     blocked["同票持仓重叠"] = True
     frame = pd.DataFrame([

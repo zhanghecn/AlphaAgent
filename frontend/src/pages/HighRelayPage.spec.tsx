@@ -357,13 +357,13 @@ describe("HprLiveView", () => {
       ...base,
       vt_symbol: "002197.SZSE",
       auction_pct: null,
-      action_hint: "9:25复核今开0~4;触板非一字买（当前竞价未出）",
+      action_hint: "9:25复核今开0~4;涨幅>9%买（当前竞价未出）",
     };
     const qualified = {
       ...base,
       vt_symbol: "600280.SSE",
       auction_pct: 2.34,
-      action_hint: "今开+2.34%，在0~4竞价窗，等触板非一字买",
+      action_hint: "今开+2.34%，在0~4竞价窗，等涨幅>9%买",
     };
     const html = renderToStaticMarkup(
       withProviders(
@@ -376,7 +376,7 @@ describe("HprLiveView", () => {
       ),
     );
     expect(html).toContain("当前竞价未出");
-    expect(html).toContain("今开+2.34%，在0~4竞价窗，等触板非一字买");
+    expect(html).toContain("今开+2.34%，在0~4竞价窗，等涨幅&gt;9%买");
   });
 
   it("shows intraday sell alerts for open holdings (v7.36 两条提前跑)", () => {
@@ -1436,10 +1436,10 @@ describe("HprSentimentModal 当日情绪", () => {
     expect(html).toContain("4接5");
     expect(html).toContain("1 只");
     expect(html).toContain('封板 <span class="font-mono tabular-nums text-rise">0</span> 只 (晋级率 0%)');
-    // 收益(E3)列:已完结票给收益+退出日+原因;未触板=打不进
+    // 收益(E3)列:已完结票给收益+退出日+原因;未到9%=打不进
     expect(html).toContain("收益(E3)");
     expect(html).toContain("03-07 断板日卖");
-    expect(html).toContain(">未触板</div>");
+    expect(html).toContain(">未到9%</div>");
     // 组头均收益:4接5 组 1 只 +21.00%
     expect(html).toContain('· 断板 0 · 均收益 <span class="font-mono tabular-nums text-rise">+21.00%</span>');
     // 组头写明封到第几板;扛最高板的票(天元智能 4→5)行内打「最高板」
@@ -1448,7 +1448,7 @@ describe("HprSentimentModal 当日情绪", () => {
     const oneWord = renderSentiment({
       ...SENTIMENT_PAYLOAD,
       entries: [
-        // 全天一字买不进:后端不给收益(与未触板同样不算)
+        // 全天一字买不进:后端不给收益(与未到9%同样不算)
         { ...SENTIMENT_PAYLOAD.entries![0], one_word: true,
           e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null },
         ...SENTIMENT_PAYLOAD.entries!.slice(1),
@@ -1549,20 +1549,20 @@ describe("HprSentimentModal 当日情绪", () => {
     expect(heightTrend(flat).text).toBe("持平");
   });
 
-  it("e3Label:已完结给收益与退出原因,持有中,顶格回避,一字/未触板=买不进", () => {
+  it("e3Label:已完结给收益与退出原因,持有中,顶格回避,一字/未到9%=买不进", () => {
     const [sealed, failed, suspended] = SENTIMENT_PAYLOAD.entries!;
     expect(e3Label(sealed)).toEqual({ text: "+21.00%", className: "text-rise", note: "03-07 断板日卖" });
     expect(e3Label({ ...sealed, e3_ret_pct: -9.84, e3_exit_reason: "break_day_close", e3_exit_date: "2024-03-06" }))
       .toEqual({ text: "-9.84%", className: "text-fall", note: "03-06 炸板次日卖" });
     expect(e3Label({ ...sealed, e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null, e3_unfinished: true }).text)
       .toBe("持有中");
-    expect(e3Label(failed).text).toBe("未触板");
+    expect(e3Label(failed).text).toBe("未到9%");
     expect(e3Label({ ...sealed, one_word: true, e3_ret_pct: null }).text).toBe("一字");
     expect(e3Label({
       ...sealed, auction_pct: 10.0, open_bucket: "cap", cap_open: true,
       sealed: false, e3_ret_pct: null, e3_exit_date: null, e3_exit_reason: null,
     })).toEqual({ text: "顶格回避", className: "text-muted-foreground", note: "今开≥9.5%,高位接力硬规则不买" });
-    expect(e3Label(suspended).text).toBe("未触板");
+    expect(e3Label(suspended).text).toBe("未到9%");
   });
 
   it("fetchHprSentiment 透传日期", async () => {
@@ -1615,7 +1615,7 @@ describe("情绪入口", () => {
           point="B1"
           sub="转温"
           label="B1 强开系"
-          data={{ status: "ok", rules_version: "hpr-v7.46", trades: KOUJUE_TRADES }}
+          data={{ status: "ok", rules_version: "hpr-v7.47", trades: KOUJUE_TRADES }}
           isLoading={false}
           isError={false}
           onRetry={() => undefined}
@@ -1709,7 +1709,7 @@ describe("HprSentimentMonthStrip 当月交易日情绪条", () => {
     expect(html).toContain(">+13.07%</span>");
     expect(html).toContain(">-2.50%</span>");
     expect(html).toContain(">均+21.00%</span>");     // 每格带当日梯队均收益(E3)
-    expect(html).toContain("均收益 = 今开&lt;9.5%、当日触板且非全天一字的票按涨停价买入");
+    expect(html).toContain("均收益 = 今开&lt;9.5%且严格突破+9%的票按首个可报价买入");
     expect(html).toContain('aria-label="情绪条 2024-03-05"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("ring-1 ring-inset ring-primary");   // 成交日描边
@@ -1748,6 +1748,9 @@ describe("HprSentimentMonthStrip 当月交易日情绪条", () => {
       trade({ ret_pct: 17.14, weight: 0.5 }),
     ])).toBeCloseTo(13.07);
     expect(basketReturn([trade({ ret_pct: 12.6, weight: 1 })])).toBe(12.6);
+    // 两席只触发一席:另半仓留现金;只有主动筛选子集时才归一。
+    expect(basketReturn([trade({ ret_pct: 10, weight: 0.5 })])).toBe(5);
+    expect(basketReturn([trade({ ret_pct: 10, weight: 0.5 })], true)).toBe(10);
     expect(basketReturn([trade({ ret_pct: -5, overlap: true })])).toBeNull();
     expect(basketReturn([])).toBeNull();
   });
@@ -1767,6 +1770,16 @@ describe("情绪弹窗逐日翻看", () => {
     expect(dayNavigation("2024-03-07", threeDays)).toEqual({ prev: null, next: null, index: 0, total: 3 });
     expect(dayNavigation(null, undefined)).toEqual({ prev: null, next: null, index: 0, total: 0 });
     expect(dayNavigation("2024-03-05", { status: "unavailable" })).toEqual({ prev: null, next: null, index: 0, total: 0 });
+  });
+
+  it("翻日使用固定窗口高度，头部不动、内容独立滚动且滚动条常驻", () => {
+    const html = renderSentiment(SENTIMENT_PAYLOAD, {}, threeDays);
+    const dialogClass = html.match(/role="dialog"[^>]*class="([^"]+)"/)?.[1] ?? "";
+    expect(dialogClass).toContain("h-[90vh]");
+    expect(dialogClass).toContain("max-h-[860px]");
+    expect(dialogClass).not.toContain("max-h-[90vh]");
+    expect(html).toContain("min-h-0 flex-1 overflow-y-scroll overflow-x-hidden p-0");
+    expect(html).toContain("shrink-0");
   });
 
   it("头部渲染上一日/下一日与当月第几日;首日禁用上一日、末日禁用下一日", () => {

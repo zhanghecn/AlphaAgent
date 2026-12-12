@@ -10,8 +10,8 @@ def _tag(b2_open: float, auction_pct: float):
 
 
 def test_version_and_both_branches_share_cut():
-    assert contracts.HPR_RULES_VERSION == "hpr-v7.46"
-    assert quiz.QUIZ_CONTENT_VERSION == 68
+    assert contracts.HPR_RULES_VERSION == "hpr-v7.47"
+    assert quiz.QUIZ_CONTENT_VERSION == 69
     branches = [s for s in contracts.SCHEMES if s["no"] == "B2"]
     assert {s["sub"] for s in branches} == {"双低", "承接"}
     assert {s["today"] for s in branches} == {(-3.5, 0.0)}

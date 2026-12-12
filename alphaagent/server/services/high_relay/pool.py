@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
 from alphaagent.server.services.high_relay import contracts, ladder_rule, pair_rule
+from alphaagent.server.services.first_relay.execution import trigger_9pct
 
 _LOOKBACK_CAL_DAYS = 300  # ≈200 个交易日,覆盖 前波120(120)+h60(60)+ma30(30)+余量
 
@@ -608,18 +609,18 @@ def _fmt_window(win) -> str:
 
 def action_hint(schemes: list[dict]) -> str | None:
     """出手条件人话(主人定:实时推荐必须提示今天开多少+怎么买)。
-    单分支=「今天开6~9.5,盘中触涨停价打」;多分支链重叠(C2×A3·B3/B1×转温)=
-    条件表「开X按甲打;开Y按乙打」(顺序=归属优先级,与 tag_point 一致)。
-    今天开盘档只是候选条件,不代表开盘成交;实际统一等待当天触及涨停价后按涨停价成交。"""
+    单分支=「今天开6~9.5,涨幅>9%买」;多分支链重叠(C2×A3·B3/B1×转温)=
+    条件表「开X按甲>9%买;开Y按乙>9%买」(顺序=归属优先级,与 tag_point 一致)。
+    今天开盘档只是候选条件;9:25先定前二,实际等待严格突破+9%后按首个可报价成交。"""
     if not schemes:
         return None
     if len(schemes) == 1:
         s = schemes[0]
-        return f"今天开{_scheme_window_text(s)},盘中触涨停价打"
+        return f"今天开{_scheme_window_text(s)},涨幅>9%买"
     parts = []
     for s in schemes:
         label = f"{s['name']}·{s['sub']}" if s.get("sub") else str(s["name"])
-        parts.append(f"开{_scheme_window_text(s)}按{label}触板打")
+        parts.append(f"开{_scheme_window_text(s)}按{label}>9%买")
     return ";".join(parts)
 
 
@@ -675,7 +676,7 @@ def entry_weak_candidates(entry: Mapping[str, object]) -> list[dict]:
         prev_wave60=entry.get("prev_wave60"), dist_h60=entry.get("dist_h60"),
         b1_type=entry.get("b1_type"), b2_type=entry.get("b2_type"),
         b3_type=entry.get("b3_type"), dist_ma10=entry.get("dist_ma10"),
-        buy_price=entry.get("limit_price"),
+        buy_price=trigger_9pct(float(entry["prev_close"])),
         b1_f_turn_ratio=entry.get("b1_f_turn_ratio"))
     return [_cand_row(s) for s in wbrs]
 
@@ -767,7 +768,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
                           b1_f_turn_ratio=rec.get("b1_f_turn_ratio"))
         avoid = static_avoid(point, group4, rec.get("b1_open"),
                              rec.get("b2_open"), rec.get("pre3_pct"),
-                             buy_price=round(float(row.close_price) * 1.10 + 1e-9, 2),
+                             buy_price=trigger_9pct(float(row.close_price)),
                              n_board=n_board,
                              b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
         triple_candidate = bool(triple and triple["vt_symbol"] == str(row.vt_symbol))
@@ -775,7 +776,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             avoid = static_avoid(
                 ladder_rule.TRIPLE_POINT, group4, rec.get("b1_open"), rec.get("b2_open"),
                 rec.get("pre3_pct"),
-                buy_price=round(float(row.close_price) * 1.10 + 1e-9, 2),
+                buy_price=trigger_9pct(float(row.close_price)),
                 n_board=n_board, b2_turn=rec.get("b2_turn"), b3_turn=rec.get("b3_turn"))
         actionable = point != "—" and not avoid
         n_actionable += int(actionable)
@@ -803,7 +804,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             prev_wave60=rec.get("prev_wave60"), dist_h60=rec.get("dist_h60"),
             b1_type=rec.get("b1_type"), b2_type=rec.get("b2_type"),
             b3_type=rec.get("b3_type"), dist_ma10=rec.get("dist_ma10"),
-            buy_price=round(float(row.close_price) * 1.10 + 1e-9, 2),
+            buy_price=trigger_9pct(float(row.close_price)),
             b1_f_turn_ratio=rec.get("b1_f_turn_ratio"))
         weak_point = str(weak_branches[0]["no"]) if weak_branches else "—"
         weak_wins: list[tuple[float, float]] = []
@@ -829,7 +830,7 @@ def compute_pool(data_date: date | None = None) -> dict[str, object]:
             branches = []
             wins = [(ladder_rule.TRIPLE_OPEN_LO, ladder_rule.TRIPLE_OPEN_HI)]
             gate = f"today_{ladder_rule.TRIPLE_OPEN_LO:g}_{ladder_rule.TRIPLE_OPEN_HI:g}"
-            pair_action_hint = "三高位一板换手最低;今开3~4.5且高于二板均开,触板非一字买"
+            pair_action_hint = "三高位一板换手最低;今开3~4.5且高于二板均开,涨幅>9%买"
             actionable = not avoid
             n_actionable += int(actionable)
         prev_close = float(row.close_price)

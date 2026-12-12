@@ -72,7 +72,7 @@ export function e3Label(entry: HprSentimentEntry): { text: string; className: st
   if (entry.open_bucket === "cap") {
     return { text: "顶格回避", className: "text-muted-foreground", note: "今开≥9.5%,高位接力硬规则不买" };
   }
-  return { text: "未触板", className: "text-muted-foreground", note: "全天没摸到涨停价,打不进" };
+  return { text: "未到9%", className: "text-muted-foreground", note: "全天没有严格突破+9%,买不进" };
 }
 
 /** 板位名:与池的 group4 命名同一套(二接三/三接四,更高位 N接N+1) */
@@ -224,8 +224,10 @@ export function HprSentimentModal({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      className="flex max-h-[90vh] w-full max-w-5xl flex-col"
+      // 固定外框高度，翻日只更新内容；否则矮日突然缩窗，连续点击会落到遮罩上误关。
+      className="flex h-[90vh] max-h-[860px] w-full max-w-5xl flex-col"
       ariaLabel="当日情绪"
+      closeOnOutsideClick={false}
     >
       <ModalHeader
         title={
@@ -265,8 +267,10 @@ export function HprSentimentModal({
             </button>
           </nav>
         }
+        className="shrink-0"
       />
-      <ModalBody className="min-h-0 overflow-auto p-0">
+      {/* key=date 让翻日回到内容顶部；纵向滚动条常驻，避免有无数据时宽度也跟着跳。 */}
+      <ModalBody key={date} className="min-h-0 flex-1 overflow-y-scroll overflow-x-hidden p-0">
         {date !== null && query.isLoading ? (
           <div className="p-4">
             <LoadingState rows={4} />
@@ -413,7 +417,7 @@ function SentimentBody({
             {" · "}
           </>
         ) : null}
-        {"竞价=今开÷昨收-1(与交割单竞价列同口径);封板=收盘涨停,炸板=盘中触板未封,断板=全天未触板;昨日板数=信号日连板数,与交割单/回测同一判定。收益(E3)=今开<9.5%、当日触板且非全天一字的票按涨停价买入、按卖出纪律卖出(与交割单同一实现),顶格/未触板/全天一字不计,均收益只计已完结的票。"}
+        {"竞价=今开÷昨收-1(与交割单竞价列同口径);封板=收盘涨停,炸板=盘中触板未封,断板=全天未触板;昨日板数=信号日连板数,与交割单/回测同一判定。收益(E3)=今开<9.5%且严格突破+9%的票按首个可报价买入(开盘高于触发价按开盘价)、按卖出纪律退出;未突破+9%/顶格不计,均收益只计已完结的票。"}
       </div>
     </div>
   );

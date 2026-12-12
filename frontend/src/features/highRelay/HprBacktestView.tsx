@@ -90,8 +90,8 @@ export function HprBacktestView({
           <span>生成于 {formatGeneratedAt(report.generated_at)}</span>
         </div>
         <p>
-          按口诀打板(涨停价买,一字买不进不打)。买入当天没封住,次日收盘卖;封住了继续拿,
-          拿到断板当天收盘卖;跌停卖不出,顺延到次日开盘卖。所有数字都是按这套实打实执行的每笔收益。
+          9:25全部合规候选按今开选前二,盘中严格突破+9%按首个可报价买入(开盘高于触发价按开盘价),
+          未触发名额留现金不递补;买入次日起按E3尾盘纪律卖出,所有数字均按这套口径逐笔重算。
         </p>
       </section>
 
@@ -172,7 +172,7 @@ export function HprBacktestView({
         <p className="mt-2 text-xs text-muted-foreground">
           跨日不同股票可以并行,「1万连乘」只是理论参考,不是可执行的全仓净值;
           「每天固定1万」=每个成交日固定一份的日篮收益相加。同日候选按今开%取前2只等权
-          (各1/2,只有1只时满仓),持仓未完全释放不开新仓;逐笔(含各票权重)见「历史交割单」页。
+          (各1/2,只有1只候选时满仓),未触发名额留现金不递补,持仓未完全释放不开新仓;逐笔(含各票权重)见「历史交割单」页。
         </p>
       </section>
 
@@ -197,7 +197,7 @@ export function HprBacktestView({
             <div className="mb-2 flex flex-wrap items-baseline gap-x-6 gap-y-2">
               <div>
                 <span className="text-sm font-semibold text-primary">动态组 + 通用组 · 日篮成交成绩</span>
-                <span className="ml-2 text-xs text-muted-foreground">含奇兵组;同日候选按今开%取前2只等权(1只满仓),S1 只在独占日出手</span>
+                <span className="ml-2 text-xs text-muted-foreground">含奇兵组;9:25先按今开选前二,未触发名额留现金不递补,S1 只在独占日出手</span>
               </div>
               <div>
                 <span className={cn("text-3xl font-bold font-mono tabular-nums", tone(ds.e3_pct))}>
@@ -219,7 +219,7 @@ export function HprBacktestView({
             </div>
             <div className="text-xs text-muted-foreground">
               普通口诀按月切组,通用组与奇兵常开;同日候选按今开%取前2只等权(各1/2,1只满仓),
-              任何仓位未完全释放(含尾盘卖出日当天)不开新仓。日篮收益=各票 E3% 按权重加权平均。
+              任何仓位未完全释放(含尾盘卖出日当天)不开新仓。日篮收益=Σ(既定仓位×E3),未触发名额留现金。
               不含奇兵的同口径对照为 {report.summary["dyn_without_qibing"]?.n ?? 0}天·均
               {formatPct(report.summary["dyn_without_qibing"]?.e3_pct ?? 0)}。
             </div>

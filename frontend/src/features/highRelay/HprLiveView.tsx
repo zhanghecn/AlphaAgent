@@ -35,7 +35,10 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
   skipped_priority: { label: "旧版原口诀优先", className: "text-violet-500/80 line-through" },
   skipped_holding: { label: "同票持仓跳过", className: "text-amber-600 line-through" },
   skipped_later: { label: "较晚触板", className: "text-muted-foreground line-through" },
-  skipped_timing: { label: "触板顺序不明", className: "text-muted-foreground line-through" },
+  skipped_timing: { label: "旧版顺序不明", className: "text-muted-foreground line-through" },
+  not_selected: { label: "前二之外", className: "text-muted-foreground line-through" },
+  skipped_sole_only: { label: "S1独占门让位", className: "text-muted-foreground line-through" },
+  skipped_capital: { label: "仓位未释放", className: "text-amber-600 line-through" },
   no_trigger: { label: "未触发", className: "text-muted-foreground/60" },
 };
 

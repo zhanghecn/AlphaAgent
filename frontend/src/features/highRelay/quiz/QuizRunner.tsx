@@ -516,7 +516,7 @@ export function QuizRunner({
               </button>
             </div>
             <p className="mt-2 text-center text-[11px] text-muted-foreground">
-              打板类=触涨停价买；低吸类=低开直接买（收益统一按触板价口径）
+              买入=严格突破+9%按首个可报价；开盘已高于触发价按开盘价（收益统一按E3口径）
             </p>
           </div>
         ) : (

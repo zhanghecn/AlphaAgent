@@ -130,8 +130,8 @@ def test_build_ladder_marks_sealed_broken_failed_and_suspended(window: pd.DataFr
     assert by["D"]["suspended"] and by["D"]["auction_pct"] is None and by["D"]["n_board"] == 4
     # 高板位在前;同板位竞价强者在前
     assert [str(e["vt_symbol"]) for e in entries] == ["D", "B", "C", "A"]
-    # 收益(E3)=今开<9.5%、触板且非全天一字才买:A 再板一天后断板卖(+5.18%)
-    assert by["A"]["e3_ret_pct"] == 5.18 and by["A"]["e3_exit_reason"] == "break_close"
+    # 收益(E3)=今开<9.5%、触板且非全天一字才买:A 再板一天后断板卖(+6.14%)
+    assert by["A"]["e3_ret_pct"] == 6.14 and by["A"]["e3_exit_reason"] == "break_close"
     assert by["A"]["e3_exit_date"] == AFTER[1].date().isoformat() and by["A"]["e3_unfinished"] is False
     # C 顶格开后虽然炸板,仍受「今开≥9.5%一律不买」硬规则约束,不能算收益
     assert by["C"]["e3_ret_pct"] is None and by["C"]["e3_exit_reason"] is None
@@ -151,7 +151,7 @@ def test_e3_uses_rounded_cap_threshold_and_keeps_9_to_9_5(window: pd.DataFrame) 
         c = next(e for e in entries if e["vt_symbol"] == "C")
         assert c["auction_pct"] == expected_pct and c["touched"] and not c["one_word"]
         if buyable:
-            assert c["e3_ret_pct"] == -9.84 and c["e3_exit_reason"] == "break_day_close"
+            assert c["e3_ret_pct"] == -9.09 and c["e3_exit_reason"] == "break_day_close"
             assert c["e3_exit_date"] == AFTER[0].date().isoformat()
         else:
             assert c["open_bucket"] == "cap" and c["e3_ret_pct"] is None
@@ -173,6 +173,18 @@ def test_e3_marks_unfinished_at_data_tail_and_skips_one_word(window: pd.DataFram
     assert a["one_word"] and a["e3_ret_pct"] is None and a["e3_unfinished"] is False
 
 
+def test_xiaxia_precision_has_e3_at_68_75_without_limit_touch() -> None:
+    rows = _stock_rows("X", 2, start=52.13,
+                       today={"close": 66.08, "open_price": 62.64, "high": 69.28, "low": 61.52})
+    rows.append(_bar("X", AFTER[0], 66.13, open_price=66.08, high=68.20, low=63.70))
+    entries, _ = sentiment.build_ladder(pd.DataFrame(rows), PREV, TODAY)
+    x = entries[0]
+    assert x["vt_symbol"] == "X" and x["prev_close"] == 63.07 and x["limit_price"] == 69.38
+    assert x["touched"] is False and x["sealed"] is False
+    # 严格突破+9%的首个可报价=68.75;次日收盘66.13退出,不再傻等69.38涨停价。
+    assert x["e3_ret_pct"] == -3.81 and x["e3_exit_reason"] == "break_day_close"
+
+
 def test_summarize_counts_buckets_and_promotion(window: pd.DataFrame) -> None:
     entries, _ = sentiment.build_ladder(window, PREV, TODAY)
     summary = sentiment.summarize(entries)
@@ -184,7 +196,7 @@ def test_summarize_counts_buckets_and_promotion(window: pd.DataFrame) -> None:
     assert summary["avg_auction_pct"] == round((5.04 - 6.01 + 10.0) / 3, 2)
     assert summary["median_auction_pct"] == 5.04
     assert summary["e3_n"] == 1 and summary["e3_win"] == 1 and summary["e3_unfinished"] == 0
-    assert summary["e3_avg_pct"] == 5.18   # 顶格 C 不进可买收益样本
+    assert summary["e3_avg_pct"] == 6.14   # 顶格 C 不进可买收益样本
     assert sentiment.summarize([])["avg_auction_pct"] is None
 
 
