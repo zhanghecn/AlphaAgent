@@ -52,8 +52,7 @@ const JOB_LABELS: Record<string, string> = {
   sync_stock_lhb_records: "龙虎榜",
   sync_margin_balance: "两融余额",
   sync_stock_notices: "公告",
-  fbb_eod_finalize: "反包池定版",
-  j12_eod_finalize: "一接二盘后池",
+  ai_daban_fupan: "AI 短线推荐复盘",
   hpr_eod_finalize: "高位接力池定版",
 };
 

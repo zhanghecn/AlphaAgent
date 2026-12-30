@@ -1401,110 +1401,6 @@ Index(
     hpr_backtest_rebuild_runs.c.requested_at,
 )
 
-# ── 低位一接二(首板次日打二板, j12) ──
-# 策略口径 = j12-v2.0：昨日孤立首板的主板非 ST 票进入雷达池。
-# F1~F10 任一命中即可出手；F3/F6/F9 另需竞价窗复核，同票同日只保留一笔。
-# 买 = 开盘非涨停，盘中最高严格过昨收 +9% 后按触发价或更高的开盘价成交。
-# 卖 = 未封次日尾盘；封住持有至首次断板尾盘；一字跌停顺延，最长持有 15 日。
-
-j12_pool_entries = Table(
-    "j12_pool_entries",
-    metadata,
-    Column("trade_date", Date, primary_key=True),  # 执行日(池生效的交易日)
-    Column("vt_symbol", String(32), primary_key=True),
-    Column("name", String(80), nullable=False),
-    Column("point", String(4), nullable=False, server_default="—"),   # 主方案点 F1~F10/—
-    Column("level", String(2), nullable=False, server_default="—"),   # A出手/—
-    Column("rule_ids", String(64), nullable=True),           # 全部命中规则，如 F1+F10
-    Column("actionable", Boolean, nullable=False, server_default="false"),
-    Column("avoid_static", String(160), nullable=True),   # 兼容旧字段；v2 无静态回避
-    Column("auction_gate", String(32), nullable=True),    # F3/F6/F9 今开窗及并集
-    Column("action_hint", String(64), nullable=True),     # 出手条件人话
-    Column("bonus", String(64), nullable=True),           # 同中规则提示，不构成仓位指令
-    Column("prev_close", Float, nullable=False),          # 首板收盘(T-1)
-    Column("limit_price", Float, nullable=False),         # 二板日涨停价
-    Column("trigger_price", Float, nullable=True),        # 严格突破昨收 +9% 的触发价
-    # 首板静态快照(T-1 口径, 全部前一晚可知)
-    Column("foundation_yang", Boolean, nullable=True),    # 地基日(首板前一天)收阳
-    Column("foundation_chg", Float, nullable=True),       # 地基涨跌 %
-    Column("dist_ma20", Float, nullable=True),            # 地基收盘距MA20 %
-    Column("dist_h60", Float, nullable=True),             # 地基收盘距60日高 %(F10 判定)
-    Column("pre10_pct", Float, nullable=True),            # 地基前10日涨幅 %
-    Column("pre20_pct", Float, nullable=True),
-    Column("b1_type", String(8), nullable=True),          # 首板板型 一字/T字/实体/下影
-    Column("b1_open", Float, nullable=True),              # 首板开盘 %
-    Column("b1_turn", Float, nullable=True),              # 首板换手 %
-    Column("b1_gap", Float, nullable=True),               # 首板开口深度 %(limit-low)/昨收
-    Column("chassis", String(12), nullable=True),         # 底盘纯度 纯底盘/孤立板/前波连板
-    Column("max_streak60", Integer, nullable=True),       # 首板前60日最大连板
-    Column("mkt_lim_tm1", Integer, nullable=True),        # 昨日大盘涨停家数(信息项)
-    Column("rules_version", String(80), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-Index("ix_j12_pool_entries_date", j12_pool_entries.c.trade_date)
-
-# 盘中触发信号(与 hpr_signals 同状态机): watching→entered/holding/pending_exit/closed/
-# skipped_auction(竞价窗不符)/no_trigger(未严格过 +9%); EOD 定版封板/退出, 兼作交割单。
-j12_signals = Table(
-    "j12_signals",
-    metadata,
-    Column("trade_date", Date, primary_key=True),
-    Column("vt_symbol", String(32), primary_key=True),
-    Column("name", String(80), nullable=False),
-    Column("point", String(4), nullable=False, server_default="—"),
-    Column("level", String(2), nullable=False, server_default="—"),
-    Column("status", String(24), nullable=False, server_default="watching"),
-    Column("auction_pct", Float, nullable=True),      # 竞价/开盘涨幅 %(09:30 首跳定型)
-    Column("prev_close", Float, nullable=False),
-    Column("limit_price", Float, nullable=False),
-    Column("touched_at", DateTime(timezone=True), nullable=True),
-    Column("entry_price", Float, nullable=True),      # 买入价 = +9% 触发价；高开越过则取开盘价
-    Column("entry_time", DateTime(timezone=True), nullable=True),
-    Column("last_price", Float, nullable=True),
-    Column("change_pct", Float, nullable=True),
-    # EOD 定版字段
-    Column("sealed", Boolean, nullable=True),
-    Column("exit_date", Date, nullable=True),
-    Column("exit_price", Float, nullable=True),
-    Column("exit_reason", String(24), nullable=True),  # break_day_close/break_close/limit_down_defer/...
-    Column("ret_pct", Float, nullable=True),
-    Column("rules_version", String(80), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-Index("ix_j12_signals_date", j12_signals.c.trade_date)
-Index("ix_j12_signals_status", j12_signals.c.status)
-
-# 回测报告单行物化 + 重算轨道(照 hpr 模式)。
-j12_backtest_runs = Table(
-    "j12_backtest_runs",
-    metadata,
-    Column("id", Integer, primary_key=True),  # 固定 1
-    Column("rules_version", String(80), nullable=False),
-    Column("built_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("payload", JSONB, nullable=False, server_default="{}"),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-
-j12_backtest_rebuild_runs = Table(
-    "j12_backtest_rebuild_runs",
-    metadata,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("source", String(24), nullable=False, server_default="manual"),
-    Column("requested_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("status", String(16), nullable=False, server_default="queued"),
-    Column("started_at", DateTime(timezone=True), nullable=True),
-    Column("finished_at", DateTime(timezone=True), nullable=True),
-    Column("message", Text, nullable=True),
-    Column("error", Text, nullable=True),
-    Column("metrics", JSONB, nullable=False, server_default="{}"),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-Index("ix_j12_backtest_rebuild_requested", j12_backtest_rebuild_runs.c.requested_at)
-
 # 答题训练题库:回测事件逐题物化(K线窗口+答案+讲解;随回测重建整表替换)。
 hpr_quiz_questions = Table(
     "hpr_quiz_questions",
@@ -1528,182 +1424,92 @@ Index(
     hpr_quiz_questions.c.month,
 )
 
-# ── 断板反包打板(2/4/5+板断板1~3天后再涨停, fbb) ──
-# 策略口径 = 量化因子研究/反包/反包规则.md v2 定稿(2026-09-25)。
-# 池 = 昨日处于断板第 1~3 天且前波高度 2/4/5+(3板删除)的全量(雷达);
-# 方案点 S1/S2/S3(v2.3 起观察级 O1/O2 删除),命中且非死格 = actionable;
-# 买 = 盘中触涨停价按涨停价(无首刻窗,T字回封可买,一字剔除);
-# 卖 = 反包日炸板当日收盘走 / 封住→断板日收盘(15 个交易日兜底)。
-# ⚠️ yin_yang=跌幅口径(分组);break_yin_count=实体口径(S1条件),两把尺子严禁互换。
-
-fbb_pool_entries = Table(
-    "fbb_pool_entries",
-    metadata,
-    Column("trade_date", Date, primary_key=True),  # 执行日(池生效的交易日)
-    Column("vt_symbol", String(32), primary_key=True),
-    Column("name", String(80), nullable=False),
-    Column("group6", String(8), nullable=False),     # 2板阴/2板阳/4板阴/4板阳/5+阴/5+阳
-    Column("n_board", Integer, nullable=False),      # 前波实际连板数(5+ 存原值,勿用=5过滤)
-    Column("seg", String(4), nullable=False),        # 高度段 2板/4板/5+板
-    Column("gap", Integer, nullable=False),          # 断板天数 1/2/3(主格)
-    Column("yin_yang", String(2), nullable=False),   # 跌幅口径: 昨收<前日收=阴,涨或平=阳
-    Column("point", String(4), nullable=False, server_default="—"),  # S1/S2/S3/—(O1/O2 已删)
-    Column("level", String(2), nullable=False, server_default="—"),  # S/O/—
-    Column("actionable", Boolean, nullable=False, server_default="false"),  # 命中且非死格
-    Column("avoid_static", String(160), nullable=True),   # 死格原因(命中也不买)
-    Column("prev_close", Float, nullable=False),     # T-1 收盘
-    Column("limit_price", Float, nullable=False),    # 触发价 = 今日涨停价
-    # 断板期快照(T-1 口径)
-    Column("break_end", Date, nullable=True),            # 末板日(断板期前一天)
-    Column("wave_start", Date, nullable=True),           # 前波首板日
-    Column("break_days", String(64), nullable=True),     # 断板期逐日串(如 阴-3.2→阳+1.1,实体口径)
-    Column("break_yin_count", Integer, nullable=True),   # 断板期实体阴线数(收盘<开盘;S1条件)
-    Column("break_zha_days", Integer, nullable=True),    # 断板期炸板日数(触板收盘未封)
-    Column("break_drop_pct", Float, nullable=True),      # 断板累计% = 昨收/末板收-1
-    Column("pit_depth_pct", Float, nullable=True),       # 坑深% = 断板期最低收盘/末板收-1
-    Column("last_entity", String(2), nullable=True),     # 末日实体阴/阳(收盘vs开盘;S2条件)
-    Column("last_open_pct", Float, nullable=True),       # 末日开盘%(S1<=0 低开杀;S2>2 高开洗透)
-    Column("dist_ma5", Float, nullable=True),            # 昨收距MA5 %(标注维度)
-    # 技术位快照(T-1 口径)
-    Column("dist_h60", Float, nullable=True),            # 距60日新高 %
-    Column("ma_state", String(4), nullable=True),        # 均线排列态 +++/−++/+--
-    Column("dist_ma10", Float, nullable=True),           # 收盘距MA10 %
-    # 前波快照
-    Column("chain", String(40), nullable=True),          # 板型链(如 实体→一字,下影线阈值0.3%)
-    Column("foundation_yang", Boolean, nullable=True),   # 地基日(首板前一天)收阳
-    Column("foundation_chg", Float, nullable=True),      # 地基涨跌 %
-    Column("prior_gap", Integer, nullable=True),         # 前波之前的断板天数
-    Column("prev_wave60", Integer, nullable=True),       # 前波60日最高板
-    Column("prev_wave120", Integer, nullable=True),      # 前波120日最高板
-    Column("mkt_lim_tm1", Integer, nullable=True),       # 昨日大盘涨停家数(信息项)
-    Column("rules_version", String(80), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-Index("ix_fbb_pool_entries_date", fbb_pool_entries.c.trade_date)
-
-# 盘中触发信号:与池同主键,状态机随扫描推进;EOD 定版封板/退出/坏票。
-# 该表同时是前推交割单(entered 且有 exit 的行),避免双写不一致。
-fbb_signals = Table(
-    "fbb_signals",
+# ── AI 短线推荐（龙头接力复盘报告，按交易日一行） ──
+ai_shortline_reports = Table(
+    "ai_shortline_reports",
     metadata,
     Column("trade_date", Date, primary_key=True),
-    Column("vt_symbol", String(32), primary_key=True),
-    Column("name", String(80), nullable=False),
-    Column("group6", String(8), nullable=False),
-    Column("point", String(4), nullable=False),
-    Column("level", String(2), nullable=False, server_default="—"),
-    # watching/sealed_watch/entered/holding/pending_exit/closed/
-    # skipped_gap(一字买不进)/no_trigger(全天未触板)
-    Column("status", String(24), nullable=False, server_default="watching"),
-    Column("auction_pct", Float, nullable=True),     # 竞价/开盘涨幅 %(展示项,无竞价门)
-    Column("prev_close", Float, nullable=False),
-    Column("limit_price", Float, nullable=False),    # 触发价 = 涨停价
-    Column("opened", Boolean, nullable=True),        # T字观察:一字开盘后盘中打开过
-    Column("touched_at", DateTime(timezone=True), nullable=True),  # 扫描发现的首触时刻
-    Column("entry_price", Float, nullable=True),     # 买入价 = 涨停价
-    Column("entry_time", DateTime(timezone=True), nullable=True),
-    Column("last_price", Float, nullable=True),
-    Column("change_pct", Float, nullable=True),      # 现价相对昨收 %
-    # EOD 定版字段
-    Column("sealed", Boolean, nullable=True),        # 反包日是否封板
-    Column("streak_h", Integer, nullable=True),      # 持有中连板数(买入日起)
-    Column("exit_date", Date, nullable=True),
-    Column("exit_price", Float, nullable=True),
-    # break_day_close(反包日炸板当日收盘卖)/break_close(断板日收盘卖)/max_hold_close(15日兜底)
-    Column("exit_reason", String(24), nullable=True),
-    Column("ret_pct", Float, nullable=True),         # (exit/entry-1)×100
-    Column("bad_ticket", Boolean, nullable=True),    # 坏票=次日收盘<买价(次日无数据为NULL,幂等补)
-    Column("rules_version", String(80), nullable=False),
+    Column("status", String(16), nullable=False, server_default="running"),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("source", String(24), nullable=False, server_default="schedule"),
+    Column("model", String(80), nullable=False, server_default=""),
+    Column("as_of", String(64), nullable=True),
+    Column("main_line", String(160), nullable=True),
+    Column("summary", Text, nullable=True),
+    Column("picks", JSONB, nullable=True),
+    Column("report_md", Text, nullable=True),
+    Column("error", Text, nullable=True),
+    Column("run_id", BigInteger, nullable=True),
+    Column("duration_seconds", Float, nullable=True),
+    Column("usage", JSONB, nullable=True),
+    Column("started_at", DateTime(timezone=True), nullable=True),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
-Index("ix_fbb_signals_date", fbb_signals.c.trade_date)
-Index("ix_fbb_signals_status", fbb_signals.c.status)
+Index("ix_ai_shortline_reports_status_updated", ai_shortline_reports.c.status, ai_shortline_reports.c.updated_at)
 
-# 每分钟盘中扫描运行轨道(诊断用)。
-fbb_live_scan_runs = Table(
-    "fbb_live_scan_runs",
+# 每次 pi 执行历史（含失败），供「执行过程」排查
+ai_shortline_runs = Table(
+    "ai_shortline_runs",
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
     Column("trade_date", Date, nullable=False),
-    Column("started_at", DateTime(timezone=True), nullable=False),
-    Column("finished_at", DateTime(timezone=True), nullable=False),
-    Column("duration_ms", Integer, nullable=False),
-    Column("status", String(24), nullable=False),
-    Column("pool_count", Integer, nullable=True),
-    Column("touched_count", Integer, nullable=True),
-    Column("entered_count", Integer, nullable=True),
-    Column("spot_active_symbols", Integer, nullable=True),
-    Column("rules_version", String(80), nullable=False),
-    Column("message", Text, nullable=True),
+    Column("status", String(16), nullable=False, server_default="running"),
+    Column("source", String(24), nullable=False, server_default="manual"),
+    Column("model", String(80), nullable=False, server_default=""),
+    Column("return_code", Integer, nullable=True),
+    Column("duration_seconds", Float, nullable=True),
+    Column("usage", JSONB, nullable=True),
     Column("error", Text, nullable=True),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-)
-Index(
-    "ix_fbb_live_scan_runs_date_time",
-    fbb_live_scan_runs.c.trade_date,
-    fbb_live_scan_runs.c.started_at,
-)
-
-# 回测报告:单行 id=1 物化(CLI/调度写库,API 只读)。
-fbb_backtest_runs = Table(
-    "fbb_backtest_runs",
-    metadata,
-    Column("id", Integer, primary_key=True),  # 固定 1
-    Column("rules_version", String(80), nullable=False),
-    Column("built_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("payload", JSONB, nullable=False, server_default="{}"),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
-)
-
-# 回测重算运行轨道(手动/定时请求)。
-fbb_backtest_rebuild_runs = Table(
-    "fbb_backtest_rebuild_runs",
-    metadata,
-    Column("id", BigInteger, primary_key=True, autoincrement=True),
-    Column("source", String(24), nullable=False),
-    Column("status", String(24), nullable=False),
-    Column("stage", String(48), nullable=False),
-    Column("rules_version", String(80), nullable=False),
-    Column("requested_at", DateTime(timezone=True), nullable=False),
+    Column("work_dir", String(240), nullable=True),
     Column("started_at", DateTime(timezone=True), nullable=True),
     Column("finished_at", DateTime(timezone=True), nullable=True),
-    Column("message", Text, nullable=True),
-    Column("error", Text, nullable=True),
-    Column("metrics", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
-Index(
-    "ix_fbb_backtest_rebuild_requested",
-    fbb_backtest_rebuild_runs.c.requested_at,
-)
+Index("ix_ai_shortline_runs_date_id", ai_shortline_runs.c.trade_date, ai_shortline_runs.c.id)
 
-# 答题训练题库:回测事件逐题物化(K线窗口+答案+讲解;随回测重建整表替换)。
-# 范围=主格×done,O1/O2 观察级整格剔除(主人定 2026-09-28:永远不看)。
-fbb_quiz_questions = Table(
-    "fbb_quiz_questions",
+# pi 逐步执行轨迹（思考/工具调用与返回/正文/状态），单条 detail 截断防爆表
+ai_shortline_run_events = Table(
+    "ai_shortline_run_events",
     metadata,
-    Column("decision_date", Date, primary_key=True),   # 买入日(反包日=决策日)
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("run_id", BigInteger, nullable=False),
+    Column("kind", String(24), nullable=False),
+    Column("title", String(200), nullable=False),
+    Column("summary", Text, nullable=True),
+    Column("detail", Text, nullable=True),
+    Column("tool_call_id", String(80), nullable=True),
+    Column("tool_name", String(80), nullable=True),
+    Column("args_json", JSONB, nullable=True),
+    Column("duration_ms", Integer, nullable=True),
+    Column("is_error", Boolean, nullable=False, server_default="false"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+Index("ix_ai_shortline_run_events_run_id", ai_shortline_run_events.c.run_id, ai_shortline_run_events.c.id)
+
+# 每日 AI 推荐结构化快照（历史交割单的事实源；成交与收益按日线实时复算）
+ai_shortline_trades = Table(
+    "ai_shortline_trades",
+    metadata,
+    Column("d_date", Date, primary_key=True),
     Column("vt_symbol", String(32), primary_key=True),
-    Column("year", String(4), nullable=False),
-    Column("month", String(7), nullable=False),        # YYYY-MM 切片键
-    Column("seq", Integer, nullable=False),            # 月内题号(匿名题干用)
-    Column("name", String(80), nullable=False),
-    Column("group6", String(8), nullable=False),
-    Column("point", String(4), nullable=False),        # 方案点 S1/S2/S3;—=不该买
-    Column("ret_pct", Float, nullable=True),           # 持有到断板%(判分用,冗余出payload便于聚合)
-    Column("payload", JSONB, nullable=False, server_default="{}"),
-    Column("rules_version", String(80), nullable=False),
+    Column("kind", String(16), primary_key=True),
+    Column("code", String(8), nullable=False),
+    Column("name", String(40), nullable=False),
+    Column("main_line", String(160), nullable=True),
+    Column("score", Integer, nullable=True),
+    Column("role", String(200), nullable=True),
+    Column("limit_price", Float, nullable=False),
+    Column("auction_low", Float, nullable=True),
+    Column("auction_high", Float, nullable=True),
+    Column("auction_text", String(200), nullable=True),
+    Column("entry_mode", String(16), nullable=False, server_default="auction"),
+    Column("d_close", Float, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
-Index(
-    "ix_fbb_quiz_questions_month",
-    fbb_quiz_questions.c.month,
-)
+Index("ix_ai_shortline_trades_d_date", ai_shortline_trades.c.d_date)
 
 # 情绪周期完整日线曲线。盘后基于完整股票日线预计算，页面只读该单行缓存，
 # 避免首次打开主线页对全市场日线重复执行多层窗口计算。
@@ -1783,15 +1589,16 @@ def _apply_compatible_schema_patches(engine) -> None:
         "ALTER TABLE hpr_signals ADD COLUMN IF NOT EXISTS sell_alert VARCHAR(24)",
         "ALTER TABLE hpr_signals ADD COLUMN IF NOT EXISTS sell_alert_at TIMESTAMPTZ",
         "ALTER TABLE hpr_signals ADD COLUMN IF NOT EXISTS weight FLOAT",
-        # j12-v2.0：保存严格 +9% 触发价和全部命中规则；已有库幂等补列。
-        "ALTER TABLE j12_pool_entries ADD COLUMN IF NOT EXISTS trigger_price FLOAT",
-        "ALTER TABLE j12_pool_entries ADD COLUMN IF NOT EXISTS rule_ids VARCHAR(64)",
         "ALTER TABLE sector_fund_flow_snapshots ADD COLUMN IF NOT EXISTS rise_count INTEGER",
         "ALTER TABLE sector_fund_flow_snapshots ADD COLUMN IF NOT EXISTS fall_count INTEGER",
         "ALTER TABLE sector_fund_flow_snapshots ADD COLUMN IF NOT EXISTS flat_count INTEGER",
         "ALTER TABLE sector_fund_flow_snapshots ADD COLUMN IF NOT EXISTS rise_ratio FLOAT",
         # 大表性能索引（create_all 不会为已存在的表补建索引，需显式补丁）：
         # 按日聚合 index-only scan / 新鲜度 MAX 探测走索引
+        "ALTER TABLE ai_shortline_reports ADD COLUMN IF NOT EXISTS run_id BIGINT",
+        "ALTER TABLE ai_shortline_reports ADD COLUMN IF NOT EXISTS main_line VARCHAR(160)",
+        "ALTER TABLE ai_shortline_trades ADD COLUMN IF NOT EXISTS main_line VARCHAR(160)",
+        "ALTER TABLE ai_shortline_trades ADD COLUMN IF NOT EXISTS entry_mode VARCHAR(16) NOT NULL DEFAULT 'auction'",
         "CREATE INDEX IF NOT EXISTS ix_stock_daily_bars_date_symbol ON stock_daily_bars (trade_date, vt_symbol)",
         "CREATE INDEX IF NOT EXISTS ix_stock_daily_bars_updated_at ON stock_daily_bars (updated_at)",
         "CREATE INDEX IF NOT EXISTS ix_stock_minute_bars_bar_time ON stock_minute_bars (bar_time)",

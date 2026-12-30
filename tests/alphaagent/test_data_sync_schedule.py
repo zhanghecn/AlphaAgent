@@ -180,12 +180,12 @@ def test_default_batch_schedules_defined():
         "eod_1800",
         "short_term_live_scan",
         "hpr_backtest_2305",
-        "fbb_backtest_2320",
+        "ai_fupan_1835",
     }
 
 
 def test_eod_finalizers_never_run_after_stock_list_or_daily_failure():
-    finalizers = {"hpr_eod_finalize", "j12_eod_finalize", "fbb_eod_finalize"}
+    finalizers = {"hpr_eod_finalize", "ai_daban_fupan"}
 
     for job_id in finalizers | {"rebuild_stock_limit_up_daily"}:
         assert svc._depends_on(job_id, "sync_stock_daily_bars") is True
@@ -255,13 +255,13 @@ def test_incomplete_upstream_skips_dependent_finalizers_in_real_batch(
         svc._SYNC_BATCHES.pop(batch_id, None)
 
 
-def test_short_term_live_scan_combines_both_products_every_minute():
+def test_short_term_live_scan_only_hpr_after_fanbao_removed():
     schedule = next(
         item for item in svc.DEFAULT_BATCH_SCHEDULES if item["id"] == "short_term_live_scan"
     )
 
     assert schedule["cron"] == "* 9-15 * * 1-5"
-    assert schedule["job_ids"] == ["hpr_live_scan_tick", "fbb_live_scan_tick"]
+    assert schedule["job_ids"] == ["hpr_live_scan_tick"]
 
 
 def test_minute_live_scan_is_not_blocked_by_heavy_batch_throttle(monkeypatch):
@@ -272,7 +272,7 @@ def test_minute_live_scan_is_not_blocked_by_heavy_batch_throttle(monkeypatch):
         "cron": "* 9-15 * * 1-5",
         "enabled": True,
         "action": "sync",
-        "job_ids": ["hpr_live_scan_tick", "fbb_live_scan_tick"],
+        "job_ids": ["hpr_live_scan_tick"],
         "concurrency": 1,
         "last_started_at": datetime.now(timezone.utc) - timedelta(seconds=60),
     }
@@ -4112,22 +4112,6 @@ def test_hpr_backtest_rerun_still_runs_when_report_stale(monkeypatch):
 
     assert calls == [1]
     assert result["rows_written"] == 1
-
-
-def test_fbb_backtest_rerun_skips_when_report_already_fresh(monkeypatch):
-    from alphaagent.server.services.fanbao import repository, service
-
-    done = _rebuild_run_row("done", datetime(2026, 10, 29, 12, 57, tzinfo=timezone.utc))
-    monkeypatch.setattr(svc, "_latest_complete_daily_date_for_research", lambda: date(2026, 10, 29))
-    monkeypatch.setattr(repository, "latest_rebuild_run", lambda: done)
-    monkeypatch.setattr(repository, "latest_successful_rebuild_run", lambda: done)
-    calls: list[int] = []
-    monkeypatch.setattr(service, "run_backtest_sync", lambda *a, **k: calls.append(1) or {"summary": {}})
-
-    result = svc._run_fbb_backtest_rerun_batch_job()
-
-    assert result["status"] == "skipped"
-    assert calls == []
 
 
 # ── EOD 涨停池缺口自动修复(停机/进程重建后的数据自愈) ──

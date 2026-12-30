@@ -50,7 +50,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -397,6 +397,244 @@ def lianban_review(trade_date: date | None = Query(default=None, alias="date")):
             status_code=404,
             content=fail("REVIEW_NOT_FOUND", str(exc)),
         )
+
+
+@router.get("/pool-archive", response_model=None)
+def lianban_pool_archive(trade_date: date = Query(alias="date")):
+    """读取本地五池归档并映射成东财 push2ex 原生字段（供历史复盘超在线窗口兜底）。"""
+    kind_to_pool = {"ZTPool": "zt", "ZBPool": "zbgc", "DTPool": "dtgc", "zt": "zt", "zbgc": "zbgc", "dtgc": "dtgc"}
+
+    def _clock_int(s: str | None) -> int | None:
+        if not s:
+            return None
+        digits = "".join(ch for ch in str(s) if ch.isdigit())
+        return int(digits[:6]) if len(digits) >= 4 else None
+
+    out: dict[str, list[dict[str, Any]]] = {"ZTPool": [], "ZBPool": [], "DTPool": []}
+    if not is_database_configured():
+        return ok({"date": trade_date.isoformat(), "pools": out})
+    with session_scope() as session:
+        rows = session.execute(
+            select(db_schema.limit_up_pool_snapshots).where(
+                db_schema.limit_up_pool_snapshots.c.trade_date == trade_date,
+                db_schema.limit_up_pool_snapshots.c.pool_type.in_(["zt", "zbgc", "dtgc"]),
+            )
+        ).all()
+    pool_to_kind = {v: k for k, v in kind_to_pool.items() if k in ("ZTPool", "ZBPool", "DTPool")}
+    for r in rows:
+        pt = r.pool_type
+        code = str(r.vt_symbol).split(".")[0]
+        close = float(r.close_price or 0)
+        pct = float(r.change_pct or 0)
+        prev_close = close / (1.0 + pct / 100.0) if pct != -100 else close
+        ztp = round(prev_close * 1.1 + 1e-9, 2)
+        item = {
+            "c": code,
+            "n": r.name or code,
+            "lbc": int(r.limit_up_count or 1) if pt == "zt" else 0,
+            "p": int(round(close * 1000)),
+            "zdp": pct,
+            "ztp": int(round(ztp * 1000)),
+            "fbt": _clock_int(r.first_limit_time),
+            "lbt": _clock_int(r.last_limit_time),
+            "zbc": int(r.break_count or 0),
+            "fund": r.limit_amount,
+            "hs": r.turnover_rate,
+            "amount": r.amount,
+            "ltsz": (r.raw or {}).get("流通市值") if isinstance(r.raw, dict) else None,
+            "zttj": {"days": r.limit_stat_days or 1, "ct": r.limit_stat_boards or 1} if pt != "dtgc" else None,
+            "days": r.limit_stat_days if pt == "dtgc" else None,
+            "oc": r.break_count if pt == "dtgc" else None,
+            "hybk": r.industry,
+        }
+        key = pool_to_kind.get(pt)
+        if key:
+            out[key].append(item)
+    return ok({"date": trade_date.isoformat(), "pools": out})
+
+
+def _build_pre_reversal_items(
+    lu_rows: list[tuple],
+    bars_by_sym: dict[str, list[tuple]],
+    info_by_sym: dict[str, tuple[str, str]],
+    strong_codes: set[str],
+    recent_days: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """纯函数：从近 recent_days 日涨停但 D 日未涨停的股票中筛预反包候选并计算企稳/换手特征。
+
+    lu_rows: (vt_symbol, trade_date, is_limit_up) 按日期无序可，内部自行排序（已截断到 <= D）。
+    bars_by_sym: vt_symbol -> [(trade_date, o, h, l, c, turnover_rate, amount), ...] 严格 <= D。
+    """
+    by_sym_lu: dict[str, dict[date, bool]] = {}
+    all_dates: set[date] = set()
+    for vt, td, is_lu in lu_rows:
+        by_sym_lu.setdefault(vt, {})[td] = bool(is_lu)
+        all_dates.add(td)
+    days_sorted = sorted(all_dates)
+    if not days_sorted:
+        return []
+    d_eff = days_sorted[-1]
+    prior_window = [d for d in days_sorted if d < d_eff][-recent_days:]
+    if not prior_window:
+        return []
+
+    out: list[dict[str, Any]] = []
+    for vt, lu_map in by_sym_lu.items():
+        if lu_map.get(d_eff, False):
+            continue  # D 日已涨停的归入口 A，不进预反包池
+        win_lu = [d for d in prior_window if lu_map.get(d, False)]
+        if not win_lu:
+            continue  # 近窗口内无涨停记录，无辨识度
+        info = info_by_sym.get(vt)
+        if not info:
+            continue
+        name, industry = info
+        if "ST" in name or "退" in name:
+            continue
+        code = vt.split(".")[0]
+        if not (code.startswith("60") or code.startswith("00")):
+            continue
+        bars = [b for b in bars_by_sym.get(vt, []) if b[0] <= d_eff]
+        if len(bars) < 6:
+            continue
+        bars.sort(key=lambda x: x[0])
+        last_bar = bars[-1]
+        if last_bar[0] != d_eff:
+            continue
+        prev_c = bars[-2][4]
+        closes = [b[4] for b in bars[-5:]]
+        ma5 = sum(closes) / len(closes)
+        c5_ref = bars[-6][4]
+        pct_d = (last_bar[4] / prev_c - 1) * 100 if prev_c else 0.0
+        ret5 = (last_bar[4] / c5_ref - 1) * 100 if c5_ref else 0.0
+        is_strong = code in strong_codes or vt in strong_codes
+        above_ma5 = last_bar[4] >= ma5
+        item = {
+            "code": code, "vt_symbol": vt, "name": name, "industry": industry or "",
+            "d_close": round(last_bar[4], 2), "d_pct_chg": round(pct_d, 2),
+            "turnover_pct": round(last_bar[5], 2) if last_bar[5] is not None else None,
+            "amount_yi": round(last_bar[6] / 1e8, 2) if last_bar[6] is not None else None,
+            "ma5": round(ma5, 2), "above_ma5": above_ma5, "ret_5d_pct": round(ret5, 2),
+            "lu_count_in_window": len(win_lu), "last_lu_date": max(win_lu).isoformat(),
+            "in_strong_pool": is_strong,
+        }
+        # 简单企稳评分排序键：强势池/站上MA5/近期涨停次数/成交额（只用于排序输出，供模型自行判断）
+        score = (2 if is_strong else 0) + (1 if above_ma5 else 0) + min(len(win_lu), 3) + (1 if pct_d > 0 else 0)
+        item["_rank"] = (score, item["amount_yi"] or 0)
+        out.append(item)
+    out.sort(key=lambda x: x["_rank"], reverse=True)
+    for x in out:
+        x.pop("_rank", None)
+    return out[:limit]
+
+
+@router.get("/pre-reversal-pool", response_model=None)
+def lianban_pre_reversal_pool(
+    trade_date: date = Query(alias="date"),
+    limit: int = Query(default=40, ge=10, le=120),
+    recent_days: int = Query(default=10, ge=3, le=20),
+):
+    """预反包/预启动候选池（入口 B 数据源）：近 N 日有涨停但 D 日未涨停的主板非 ST 股及 D 日企稳特征。
+
+    严格只用 <= 指定 date 的数据；若 date 非交易日则回退至 <= date 最近交易日，绝不取未来日期。
+    """
+    if not is_database_configured():
+        return JSONResponse(status_code=503, content=fail("DB_UNAVAILABLE", "数据库未配置", {}))
+    lu_t = db_schema.stock_limit_up_daily
+    bt = db_schema.stock_daily_bars
+    st_t = db_schema.stocks
+    pt = db_schema.limit_up_pool_snapshots
+    d_start = trade_date - timedelta(days=45)
+    with session_scope() as session:
+        lrows = session.execute(
+            select(lu_t.c.vt_symbol, lu_t.c.trade_date, lu_t.c.is_limit_up)
+            .where(lu_t.c.trade_date >= d_start, lu_t.c.trade_date <= trade_date)
+        ).all()
+        valid_dates = sorted({r.trade_date for r in lrows})
+        if not valid_dates:
+            return ok({"date": trade_date.isoformat(), "resolved_date": None, "items": [], "note": "指定日期前无本地行情数据"})
+        d_eff = valid_dates[-1]
+        # 用全部交易日历（不只涨停表，涨停表包含全市场所以交易日完整）算窗口
+        d_start_win = d_eff - timedelta(days=max(45, recent_days * 4))
+        lrows = session.execute(
+            select(lu_t.c.vt_symbol, lu_t.c.trade_date, lu_t.c.is_limit_up)
+            .where(lu_t.c.trade_date >= d_start_win, lu_t.c.trade_date <= d_eff)
+        ).all()
+        days_sorted = sorted({r.trade_date for r in lrows if r.trade_date <= d_eff})
+        prior_days = [d for d in days_sorted if d < d_eff][-recent_days:]
+        first_prior = prior_days[0] if prior_days else d_eff
+        by_sym_lu: dict[str, set[date]] = {}
+        d_day_has_lu: set[str] = set()
+        for vt, td, is_lu in lrows:
+            if not is_lu:
+                continue
+            by_sym_lu.setdefault(vt, set()).add(td)
+            if td == d_eff:
+                d_day_has_lu.add(vt)
+        cand_vts = [
+            vt for vt, sset in by_sym_lu.items()
+            if any(first_prior <= td < d_eff for td in sset) and vt not in d_day_has_lu
+        ]
+        # 主板代码过滤（vt_symbol 前缀 60/00）
+        cand_vts = [v for v in cand_vts if v.split(".")[0].startswith(("60", "00"))]
+        if not cand_vts:
+            return ok({"date": trade_date.isoformat(), "resolved_date": d_eff.isoformat(), "items": []})
+
+        # 股票名称行业（stocks 表部分 vt_symbol 后缀为 .SSE/.SZSE 与 lu 表一致）
+        srows = session.execute(select(st_t.c.vt_symbol, st_t.c.name, st_t.c.industry).where(st_t.c.vt_symbol.in_(cand_vts))).all()
+        # stocks.industry 常为空，用本地池快照最近一条非空行业兜底（<= d_eff 无未来数据）
+        pool_ind_rows = session.execute(
+            select(pt.c.vt_symbol, pt.c.industry, pt.c.trade_date)
+            .where(pt.c.trade_date <= d_eff, pt.c.trade_date >= d_eff - timedelta(days=40), pt.c.vt_symbol.in_(cand_vts))
+            .order_by(pt.c.trade_date.desc())
+        ).all()
+        pool_ind_map: dict[str, str] = {}
+        for r in pool_ind_rows:
+            if r.industry and r.vt_symbol not in pool_ind_map:
+                pool_ind_map[r.vt_symbol] = str(r.industry)
+        info_by_sym = {
+            r.vt_symbol: (str(r.name or ""), (str(r.industry) if r.industry else pool_ind_map.get(r.vt_symbol, "")) or "")
+            for r in srows
+        }
+        cand_vts = [v for v in cand_vts if v in info_by_sym]
+
+        # 每只票取最近 65 根日线用于 MA5/上市天数判断与最近 6 根计算
+        brows = session.execute(
+            select(bt.c.vt_symbol, bt.c.trade_date, bt.c.open_price, bt.c.high_price, bt.c.low_price, bt.c.close_price, bt.c.turnover_rate, bt.c.turnover)
+            .where(bt.c.trade_date >= d_eff - timedelta(days=110), bt.c.trade_date <= d_eff, bt.c.vt_symbol.in_(cand_vts))
+            .order_by(bt.c.trade_date)
+        ).all()
+        bars_by_sym: dict[str, list[tuple]] = {}
+        for r in brows:
+            bars_by_sym.setdefault(r.vt_symbol, []).append((
+                r.trade_date, float(r.open_price), float(r.high_price), float(r.low_price), float(r.close_price),
+                float(r.turnover_rate) if r.turnover_rate is not None else None,
+                float(r.turnover) if r.turnover is not None else None,
+            ))
+        # 上市 >60 交易日过滤：窗口内有 >65 根 bars 才保留（宽松防次新，极端停牌影响极小）
+        cand_vts = [v for v in cand_vts if len(bars_by_sym.get(v, [])) >= 65]
+
+        strong_rows = session.execute(
+            select(pt.c.vt_symbol).where(pt.c.trade_date == d_eff, pt.c.pool_type == "strong")
+        ).all()
+        strong_set = {r.vt_symbol for r in strong_rows} | {r.vt_symbol.split(".")[0] for r in strong_rows}
+
+        lu_tuples = []
+        for v in cand_vts:
+            sset = by_sym_lu.get(v, set())
+            for td in days_sorted:
+                lu_tuples.append((v, td, td in sset))
+        items = _build_pre_reversal_items(lu_tuples, bars_by_sym, info_by_sym, strong_set, recent_days, limit)
+    return ok({
+        "date": trade_date.isoformat(),
+        "resolved_date": d_eff.isoformat(),
+        "recent_days": recent_days,
+        "total_candidates_before_limit": None,
+        "count": len(items),
+        "note": "预反包候选：D 日未涨停、近窗口内有涨停记录的主板非 ST 股；指标均取 D 日收盘截面（MA5/换手/成交额/近5日涨幅），无 D 之后数据。入口 B 明日打板价 B 仍须按 D收×1.10 计算（该股明日涨停价）。",
+        "items": items,
+    })
 
 
 @router.get("/dates", response_model=None)

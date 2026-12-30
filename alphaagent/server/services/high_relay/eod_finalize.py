@@ -34,7 +34,7 @@ from alphaagent.server.services.high_relay import (
     contracts, live_scan, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
-from alphaagent.server.services.first_relay.execution import open9_entry
+from alphaagent.server.services.high_relay.open9 import open9_entry
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")

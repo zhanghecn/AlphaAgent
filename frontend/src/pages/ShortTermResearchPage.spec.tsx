@@ -1,40 +1,48 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
+import { ThemeProvider } from "@/theme/ThemeProvider";
 import { ShortTermResearchPage } from "./ShortTermResearchPage";
 
 function withProviders(node: React.ReactElement, routerEntries: string[] = ["/short-term"]) {
-  return <MemoryRouter initialEntries={routerEntries}>{node}</MemoryRouter>;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return (
+    <ThemeProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={routerEntries}>{node}</MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>
+  );
 }
 
-// ── 短线研究精华化(2026-10-02,主人拍板):默认落地=主线总览,二波反包下线 ──
-
-describe("ShortTermResearchPage 主线总览", () => {
-  it("默认落地=主线总览:双主线卡片带定位/月均/分年数字/答题入口", () => {
+describe("ShortTermResearchPage AI 短线推荐入口", () => {
+  it("默认落地 AI 短线推荐，只保留 AI 短线推荐与高位接力两个页签", () => {
     const html = renderToStaticMarkup(withProviders(<ShortTermResearchPage />));
-    expect(html).toContain("主线总览");
-    expect(html).toContain("短线打板 · 双主线");
-    expect(html).toContain("高位接力");
-    expect(html).not.toContain("N型补涨打板"); // 2026-10-02 终版下线
-    expect(html).toContain("断板反包");
-    expect(html).toContain("主力");
-    expect(html).toContain("补充");
-    expect(html).toContain("+482%"); // hpr 2024 年累计
-        expect(html).toContain("答题训练"); // hpr/fbb 有入口
-    expect(html).not.toContain("答题训练待建"); // 三线答题训练全上线(w2s 2026-10-02 补齐)
+    expect(html).toContain('id="research-tab-ai"');
+    expect(html).toMatch(/<button id="research-tab-ai"[^>]*aria-selected="true"/);
+    expect(html).toContain('id="research-tab-high-relay"');
+    expect(html).toContain("AI 短线推荐");
+    expect(html).not.toContain('id="research-tab-j12"');
+    expect(html).not.toContain('id="research-tab-fanbao"');
+    expect(html).not.toContain('id="research-tab-overview"');
   });
 
-  it("二波反包页签已删干净(页签/面板均无)", () => {
-    const html = renderToStaticMarkup(withProviders(<ShortTermResearchPage />));
-    expect(html).not.toContain("二波反包");
-    expect(html).not.toContain("research-tab-erbo");
+  it("一接二/断板反包/旧总览书签不 404，回落 AI 短线推荐", () => {
+    for (const legacy of ["j12", "fanbao", "overview", "erbo"]) {
+      const html = renderToStaticMarkup(
+        withProviders(<ShortTermResearchPage />, [`/short-term?research=${legacy}`]),
+      );
+      expect(html).toMatch(/<button id="research-tab-ai"[^>]*aria-selected="true"/);
+    }
   });
 
-  it("research=erbo 旧书签回落主线总览(不 404)", () => {
+  it("research=high-relay 仍可正常进入高位接力", () => {
     const html = renderToStaticMarkup(
-      withProviders(<ShortTermResearchPage />, ["/short-term?research=erbo"]),
+      withProviders(<ShortTermResearchPage />, ["/short-term?research=high-relay"]),
     );
-    expect(html).toContain('id="research-tab-overview"');
+    expect(html).toMatch(/<button id="research-tab-high-relay"[^>]*aria-selected="true"/);
+    expect(html).toContain("高位接力");
   });
 });

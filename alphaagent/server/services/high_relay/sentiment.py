@@ -35,7 +35,7 @@ from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import contracts, pool as pool_mod
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
-from alphaagent.server.services.first_relay.execution import open9_entry
+from alphaagent.server.services.high_relay.open9 import open9_entry
 
 _LOOKBACK_CAL_DAYS = pool_mod._LOOKBACK_CAL_DAYS  # 300:与 compute_pool 同窗,连板资格(pos>=5)口径一致
 _SHORT_CAL_DAYS = 20   # 候选粗筛窗口:保证信号日前有上一根日线(跨小长假也够)

@@ -5,7 +5,7 @@
 - 9:25 不按后续走势,直接按今开%选前二并固定仓位;未触发名额留现金,不得递补
 - 竞价≥9.5%顶格、三接四阴低开、超出方案今天开窗 → 对应回避终态
 - 触发:严格高于昨收+9%的第一个0.01元可报价;开盘已高于触发价则按开盘价
-- 实时、EOD与回测共用 execution.select_basket_keys 与 first_relay.open9_entry
+- 实时、EOD与回测共用 execution.select_basket_keys 与 open9.open9_entry
 - 卖出由 EOD 定版(E3=exit_rules.e3_exit);首触时刻仅展示,不参与成交
 - 现货快照 freshness 以 trade_time 日期兜底(节假日不交易不产生假信号)
 """
@@ -26,7 +26,7 @@ from alphaagent.server.db.session import get_engine
 from alphaagent.server.services.high_relay import (
     contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
-from alphaagent.server.services.first_relay.execution import open9_entry, trigger_9pct
+from alphaagent.server.services.high_relay.open9 import open9_entry, trigger_9pct
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")

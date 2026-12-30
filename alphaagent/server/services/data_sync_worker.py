@@ -13,7 +13,7 @@ import logging
 import os
 from pathlib import Path
 import signal
-from threading import Event, Thread, Timer
+from threading import Event, Thread
 
 from alphaagent.server.services.rebuild_runtime import report_rebuild_due
 
@@ -68,7 +68,7 @@ def run_forever(*, stop_event: Event | None = None) -> None:
     ensure_sync_schema(recover_interrupted=True)
     start_data_sync_scheduler()
     _start_hpr_report_reconcile(stop_event=stop)
-    _start_fbb_report_reconcile(stop_event=stop)
+    _start_ai_fupan_reconcile(stop_event=stop)
     _start_eod_gap_repair(stop_event=stop)
     health_server: ThreadingHTTPServer | None = None
     try:
@@ -170,39 +170,25 @@ def _reconcile_hpr_report() -> None:
         service.start_backtest_rebuild(source="reconcile")
 
 
-def _reconcile_fbb_report() -> None:
-    from alphaagent.server.services.fanbao import contracts, repository, service
-
-    need = repository.load_backtest_report(contracts.FANBAO_RULES_VERSION) is None
-    if need:
-        LOGGER.info("fbb backtest report missing for %s, scheduling rebuild",
-                    contracts.FANBAO_RULES_VERSION)
-    if not need:
-        latest_data = _latest_complete_daily_date()
-        need = report_rebuild_due(
-            latest_data=latest_data,
-            latest_run=repository.latest_rebuild_run(),
-            latest_done=repository.latest_successful_rebuild_run(),
-            now=datetime.now(CHINA_TZ),
-        )
-        if need:
-            LOGGER.info("fbb backtest report stale (daily bars through %s), scheduling rebuild",
-                        latest_data)
-    if need:
-        service.start_backtest_rebuild(source="reconcile")
-
-
 def _start_hpr_report_reconcile(stop_event: Event | None = None) -> None:
     """高位接力回测物化自检:版本/题库漂移 + 数据新鲜度(错过夜间 cron 自动补算)。"""
     _start_report_reconcile("hpr-report-reconcile", _reconcile_hpr_report, stop_event)
 
 
-def _start_fbb_report_reconcile(stop_event: Event | None = None) -> None:
-    """断板反包回测物化自检:与高位接力同一套新鲜度判据(10-28 晚曾整晚漏跑)。
+def _start_ai_fupan_reconcile(stop_event: Event | None = None) -> None:
+    """AI 短线复盘漏跑自检：每个交易日盘后补齐最新完整交易日的缺失报告。"""
 
-    首轮错开 120 秒:两条线全量回放峰值内存都大,不叠加(实测 hpr 单线 7.4GiB)。"""
-    _start_report_reconcile("fbb-report-reconcile", _reconcile_fbb_report, stop_event,
-                            initial_delay_seconds=120)
+    def _check() -> None:
+        from alphaagent.server.services.ai_shortline.service import reconcile_daily_report
+
+        result = reconcile_daily_report()
+        if result.get("triggered"):
+            LOGGER.info("ai shortline report reconcile triggered: %s", result)
+
+    _start_report_reconcile(
+        "ai-fupan-reconcile", _check, stop_event,
+        initial_delay_seconds=600, interval_seconds=30 * 60,
+    )
 
 
 def _in_live_session(now: datetime) -> bool:
@@ -211,7 +197,7 @@ def _in_live_session(now: datetime) -> bool:
 
 
 def _repair_eod_gaps() -> None:
-    """自动补齐最近交易日缺失的涨停池;补到新数据后触发两条回测重算。
+    """自动补齐最近交易日缺失的涨停池;补到新数据后触发高位接力回测重算。
 
     停机、进程重建、EOD 批被中断都会留下整日空洞;这里按数据本身自检,
     不依赖 schedule 的 last_status(中断窗口里它可能是 None)。
@@ -234,23 +220,10 @@ def _repair_eod_gaps() -> None:
 
 
 def _trigger_backtest_rebuilds() -> None:
-    """补洞改变了首封/首触数据,主动重算,不等下一次日线新鲜度自检。
-
-    两条线全量回放峰值内存都大(实测 hpr 单线 7.4GiB);fanbao 延后 4 分钟再起,
-    避免两个 DataFrame 全量回放叠加。
-    """
+    """补洞改变了首封/首触数据,主动重算,不等下一次日线新鲜度自检。"""
     from alphaagent.server.services.high_relay import service as hpr_service
 
     hpr_service.start_backtest_rebuild(source="reconcile")
-    timer = Timer(240.0, _rebuild_fanbao_after_gap)
-    timer.daemon = True
-    timer.start()
-
-
-def _rebuild_fanbao_after_gap() -> None:
-    from alphaagent.server.services.fanbao import service as fanbao_service
-
-    fanbao_service.start_backtest_rebuild(source="reconcile")
 
 
 def _start_eod_gap_repair(stop_event: Event | None = None) -> None:

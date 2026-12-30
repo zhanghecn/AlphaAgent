@@ -50,6 +50,16 @@ LEGACY_TABLES = {
     "simulation_positions",
     "risk_events",
     "market_timing_panel",
+    "j12_pool_entries",
+    "j12_signals",
+    "j12_backtest_runs",
+    "j12_backtest_rebuild_runs",
+    "fbb_pool_entries",
+    "fbb_signals",
+    "fbb_live_scan_runs",
+    "fbb_backtest_runs",
+    "fbb_backtest_rebuild_runs",
+    "fbb_quiz_questions",
 }
 
 
@@ -75,6 +85,10 @@ def test_preserved_research_routes_remain() -> None:
     # 2026-12-01 大盘择时下线:页面、API、定时任务一并摘除
     assert not any(path.startswith("/api/market-timing") for path in paths)
     assert any(path.startswith("/api/mainline-replay") for path in paths)
+    # 2026-12-29 一接二与断板反包下线,AI 短线推荐上线
+    assert not any(path.startswith("/api/first-relay") for path in paths)
+    assert not any(path.startswith("/api/fanbao") for path in paths)
+    assert any(path.startswith("/api/short-term-ai") for path in paths)
 
 
 def test_legacy_tables_are_not_in_metadata() -> None:
@@ -90,3 +104,5 @@ def test_legacy_service_packages_are_absent() -> None:
     for package_name in ("quant", "backtest", "portfolio", "simulation"):
         assert not any((services_root / package_name).glob("*.py"))
     assert not (services_root / "limit_up").exists()
+    assert not (services_root / "fanbao").exists()
+    assert not (services_root / "first_relay").exists()

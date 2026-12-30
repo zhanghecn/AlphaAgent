@@ -1,56 +1,40 @@
-import { LayoutGrid, Swords, Undo2, Zap } from "lucide-react";
+import { Sparkles, Swords } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
 import { cn } from "@/lib/utils";
-import { FanbaoPage } from "@/pages/FanbaoPage";
-import { FirstRelayPage } from "@/pages/FirstRelayPage";
+import { AiFupanPage } from "@/pages/AiFupanPage";
 import { HighRelayPage } from "@/pages/HighRelayPage";
-import { ShortTermOverview } from "@/pages/ShortTermOverview";
 
-type ResearchTab = "overview" | "high-relay" | "j12" | "fanbao";
+type ResearchTab = "ai" | "high-relay";
 
 const RESEARCH_TABS = [
-  { value: "overview", label: "主线总览", icon: LayoutGrid },
+  { value: "ai", label: "AI 短线推荐", icon: Sparkles },
   { value: "high-relay", label: "高位接力", icon: Swords },
-  { value: "j12", label: "一接二", icon: Zap },
-  { value: "fanbao", label: "断板反包", icon: Undo2 },
 ] as const;
 
-// 主线三线的子页签深链值(?view=quiz 总览答题按钮直达)
+// 高位接力子页签深链值(?view=quiz 等)；AI 短线推荐默认页签用 ?date=YYYY-MM-DD 定位报告
 const LINE_VIEWS: Partial<Record<ResearchTab, string[]>> = {
+  ai: ["report", "ledger", "trace"],
   "high-relay": ["live", "quiz", "backtest", "ledger", "guide"],
-  j12: ["live", "backtest", "guide"],
-  fanbao: ["live", "quiz", "backtest", "ledger", "guide"],
 };
 
 export function ShortTermResearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const raw = searchParams.get("research");
-  // 精华化(2026-10-02 终版):只留 hpr+fbb 双主线;其余旧书签一律回落总览
-  // 一律回落主线总览,不 404。
-  const activeTab: ResearchTab =
-    raw === "high-relay" || raw === "fanbao" || raw === "j12" ? (raw as ResearchTab) : "overview";
+  // 2026-12-29 一接二(j12)与断板反包(fanbao)下线：/short-term 默认落地 AI 短线推荐，仅保留高位接力。
+  // 旧书签（research=overview/j12/fanbao/erbo 等）一律无 404 回落 AI 短线推荐。
+  const activeTab: ResearchTab = raw === "high-relay" ? "high-relay" : "ai";
 
   const applyParams = (tab: ResearchTab, nextView?: string) => {
     const next = new URLSearchParams(searchParams);
-    if (tab === "overview") next.delete("research");
+    if (tab === "ai") next.delete("research");
     else next.set("research", tab);
+    next.delete("date");
     const allowed = LINE_VIEWS[tab];
     if (nextView && allowed?.includes(nextView)) next.set("view", nextView);
     else next.delete("view");
     setSearchParams(next, { replace: true });
   };
-
-  const panel =
-    activeTab === "overview" ? (
-      <ShortTermOverview onSelect={(research, view) => applyParams(research as ResearchTab, view)} />
-    ) : activeTab === "high-relay" ? (
-      <HighRelayPage />
-    ) : activeTab === "j12" ? (
-      <FirstRelayPage />
-    ) : (
-      <FanbaoPage />
-    );
 
   return (
     <div className="min-w-0">
@@ -85,7 +69,7 @@ export function ShortTermResearchPage() {
         role="tabpanel"
         aria-labelledby={`research-tab-${activeTab}`}
       >
-        {panel}
+        {activeTab === "ai" ? <AiFupanPage /> : <HighRelayPage />}
       </div>
     </div>
   );

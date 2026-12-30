@@ -33,8 +33,17 @@ def market_overview():
 def market_fund_flow(
     sector_type: str = Query("concept", description="concept|industry"),
     top_n: int = Query(20, ge=1, le=100),
-) -> dict[str, Any]:
-    """Return a stored sector-fund-flow snapshot, then bootstrap from AkShare."""
+    date: str | None = Query(default=None, description="YYYY-MM-DD；指定后只读该日归档快照，绝不回退其它日期"),
+):
+    """Return a stored sector-fund-flow snapshot; explicit date returns only that day's archive (no live fallback)."""
+    if date is not None and date.strip():
+        try:
+            target_day = datetime.strptime(date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return JSONResponse(status_code=400, content=fail("BAD_DATE", "date 必须为 YYYY-MM-DD 格式", {}))
+        return market_dashboard.load_historical_fund_flow(
+            sector_type=sector_type, top_n=top_n, trade_date=target_day,
+        )
     stored = market_dashboard.load_fund_flow_snapshot(
         sector_type=sector_type,
         top_n=top_n,

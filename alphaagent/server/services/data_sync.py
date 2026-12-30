@@ -289,11 +289,11 @@ DEFAULT_JOBS: tuple[JobDefinition, ...] = (
         default_params={},
     ),
     JobDefinition(
-        id="j12_eod_finalize",
-        name="一接二盘后定版",
-        description="一接二(首板次日打二板)次日盘前池计算:孤立首板池×F1~F10综合规则,任一命中即候选,F3/F6/F9竞价窗复核;口径见 first_relay.contracts(j12-v2.0)。",
+        id="ai_daban_fupan",
+        name="AI 短线推荐复盘",
+        description="通过 pi agent + k3.2-flash 调用 8 个只读取数工具生成龙头接力打板复盘与次日推荐，按交易日落库 ai_shortline_reports。",
         source_id="alphaagent_local",
-        target_table="j12_pool_entries",
+        target_table="ai_shortline_reports",
         default_params={},
     ),
     JobDefinition(
@@ -302,22 +302,6 @@ DEFAULT_JOBS: tuple[JobDefinition, ...] = (
         description="每分钟现货扫描2/3连板盘前池:竞价门(A2 0~9.5/B2 4~7)、T字观察、首刻09:30~09:45触板买(仅方案点命中票)。",
         source_id="alphaagent_local",
         target_table="hpr_signals",
-        default_params={},
-    ),
-    JobDefinition(
-        id="fbb_eod_finalize",
-        name="断板反包盘后定版",
-        description="断板反包(2/4/5+板断1~3天)信号定版/退出回填/坏票标注 + 次日五方案点盘前池计算;口径见 fanbao.contracts(fbb-v2.0)。",
-        source_id="alphaagent_local",
-        target_table="fbb_signals",
-        default_params={},
-    ),
-    JobDefinition(
-        id="fbb_live_scan_tick",
-        name="断板反包盘中扫描",
-        description="每分钟现货扫描断板中盘前池:T字观察、触板即买(无首刻窗,仅方案点命中票)。",
-        source_id="alphaagent_local",
-        target_table="fbb_signals",
         default_params={},
     ),
     JobDefinition(
@@ -557,10 +541,8 @@ JOB_CADENCES: dict[str, JobCadence] = {
     "sync_mainline_sentiment_history": JobCadence(CADENCE_EOD_DAILY, CATEGORY_SECTOR_RESEARCH, 1, "mainline_sentiment_history", "computed_at"),
     "rebuild_stock_limit_up_daily": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "stock_limit_up_daily", "updated_at"),
     "hpr_eod_finalize": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "hpr_signals", "updated_at"),
-    "j12_eod_finalize": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "j12_pool_entries", "updated_at"),
+    "ai_daban_fupan": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "ai_shortline_reports", "trade_date"),
     "hpr_live_scan_tick": JobCadence(CADENCE_INTRADAY, CATEGORY_MARKET_REALTIME, 1, "hpr_signals", "updated_at"),
-    "fbb_eod_finalize": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "fbb_signals", "updated_at"),
-    "fbb_live_scan_tick": JobCadence(CADENCE_INTRADAY, CATEGORY_MARKET_REALTIME, 1, "fbb_signals", "updated_at"),
     "sync_limit_up_pool_snapshots": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_BARS, 1, "limit_up_pool_snapshots", "updated_at"),
     "backfill_limit_up_pool_snapshots": JobCadence(CADENCE_IRREGULAR, CATEGORY_MARKET_BARS, 30, "limit_up_pool_snapshots", "updated_at"),
     "sync_margin_balance": JobCadence(CADENCE_EOD_DAILY, CATEGORY_MARKET_REALTIME, 1, "market_margin_balance", "trade_date"),
@@ -595,8 +577,7 @@ _RECOMMENDED_PRIORITY: tuple[str, ...] = (
     "sync_supply_chain_edges",
     "sync_stock_daily_bars", "rebuild_stock_limit_up_daily", "sync_limit_up_pool_snapshots", ADJUSTED_DAILY_SYNC_JOB_ID, "sync_index_daily_bars", "sync_mainline_sentiment_history", "sync_sector_daily_bars",
     "hpr_eod_finalize",
-    "j12_eod_finalize",
-    "fbb_eod_finalize",
+    "ai_daban_fupan",
     "sync_stock_minute_bars",
     "sync_stock_auction_snapshots",
     "sync_stock_fund_flows", "sync_sector_fund_flows",
@@ -618,6 +599,7 @@ CURRENT_EOD_SCHEDULE_ID = "eod_1800"
 # 线上实测全链约40分钟。窗口阈值保留,防恢复逻辑误杀正常推进的主链。
 PRIMARY_EOD_BATCH_THRESHOLD_SECONDS = 5 * 60 * 60
 LEGACY_DEFAULT_BATCH_SCHEDULE_IDS = {
+    "fbb_backtest_2320",
     "eod_finalize_2130",  # 2026-09-30 删:无条件全跑20job的补偿批(主链失败由数据健康页+手动重跑兜底)
     "eod_18h",
     # 2026-11-03 盘后批 19:00→18:00 提前(主人拍板:收盘后更早出次日池,日线源17点前后全齐,
@@ -658,6 +640,10 @@ LEGACY_SCHEDULE_ACTIONS = {
 }
 # 已退役的默认任务定义：seed 时从注册表删除（旧低吸 swing/前向研究链）
 RETIRED_DEFAULT_JOB_IDS = {
+    # 2026-12-29 主人拍板下线：一接二与断板反包
+    "j12_eod_finalize",
+    "fbb_eod_finalize",
+    "fbb_live_scan_tick",
     "sync_low_suction_forward_top3",
     "sync_low_suction_forward_ma5_shadow",
     "sync_low_suction_forward_ma5_minutes",
@@ -738,13 +724,11 @@ DEFAULT_BATCH_SCHEDULES: list[dict[str, Any]] = [
         # eod_finalize_2130 无条件全跑的补偿批已删(主链失败由数据健康页+手动重跑兜底)。
         # 2026-10-08 摘除 erbo_eod_finalize:二波反包线已下线(前端删净/API 404),定版产物无消费方。
         "job_ids": [
-            # ── 快段:次日池(高位接力/一接二/断板反包) ──
+            # ── 快段:次日池(高位接力) ──
             "sync_stock_list",
             "sync_stock_daily_bars",
             "rebuild_stock_limit_up_daily",
             "hpr_eod_finalize",
-            "j12_eod_finalize",
-            "fbb_eod_finalize",
             # ── 慢段:研究增强数据(不挡池) ──
             "sync_stock_fund_flows",
             "sync_sector_fund_flows",
@@ -766,7 +750,7 @@ DEFAULT_BATCH_SCHEDULES: list[dict[str, Any]] = [
         "action": "sync",
         "enabled": True,
         "concurrency": 1,
-        "job_ids": ["hpr_live_scan_tick", "fbb_live_scan_tick"],
+        "job_ids": ["hpr_live_scan_tick"],
     },
     {
         "id": "hpr_backtest_2305",
@@ -778,21 +762,19 @@ DEFAULT_BATCH_SCHEDULES: list[dict[str, Any]] = [
         "job_ids": ["hpr_backtest_rerun"],
     },
     {
-        "id": "fbb_backtest_2320",
-        "name": "断板反包回测重算（23:20）",
-        "cron": "20 23 * * 1-5",
+        "id": "ai_fupan_1835",
+        "name": "AI 短线推荐复盘（18:35）",
+        "cron": "35 18 * * 1-5",
         "action": "sync",
         "enabled": True,
         "concurrency": 1,
-        "job_ids": ["fbb_backtest_rerun"],
+        "job_ids": ["ai_daban_fupan"],
     },
 ]
 
 HPR_BACKTEST_RERUN_BATCH_JOB_ID = "hpr_backtest_rerun"
-FBB_BACKTEST_RERUN_BATCH_JOB_ID = "fbb_backtest_rerun"
 INTERNAL_BATCH_JOB_IDS = {
     HPR_BACKTEST_RERUN_BATCH_JOB_ID,
-    FBB_BACKTEST_RERUN_BATCH_JOB_ID,
 }
 STALE_BATCH_SUMMARY_RE = re.compile(r"^\s*(\d+)\s+成功\s*/\s*(\d+)\s+失败\s*$")
 
@@ -1507,21 +1489,6 @@ class DataSyncRunner:
 
 
 
-    def _run_j12_eod_finalize(self, params: dict[str, Any]) -> dict[str, Any]:
-        """一接二盘后定版:次日孤立首板池计算(F1~F10 综合候选)。"""
-        del params
-        from alphaagent.server.services.first_relay import service as j12_service
-
-        self._report_progress("一接二盘后定版", current=0, total=1)
-        result = j12_service.run_eod_finalize()
-        self._report_progress(
-            "一接二盘后定版", current=1, total=1,
-            current_label=str(result.get("message") or ""),
-            rows_read=int(result.get("pool") or 0),
-            rows_written=int(result.get("pool") or 0),
-        )
-        return result
-
     def _run_hpr_eod_finalize(self, params: dict[str, Any]) -> dict[str, Any]:
         """高位接力盘后定版:信号推进(E3卖出) + 次日五方案点盘前池计算。"""
         del params
@@ -1550,35 +1517,11 @@ class DataSyncRunner:
             "message": str(result.get("message") or "高位接力盘中扫描"),
         }
 
-    def _run_fbb_eod_finalize(self, params: dict[str, Any]) -> dict[str, Any]:
-        """断板反包盘后定版:信号推进(单一卖出纪律) + 次日五方案点盘前池计算。"""
-        del params
-        from alphaagent.server.services.fanbao.eod_finalize import run_eod_finalize
+    def _run_ai_daban_fupan(self, params: dict[str, Any]) -> dict[str, Any]:
+        """运行一次 pi agent 龙头接力复盘并落库（默认取最新完整交易日）。"""
+        from alphaagent.server.services.ai_shortline.service import run_sync_job
 
-        self._report_progress("断板反包盘后定版", current=0, total=1)
-        result = run_eod_finalize()
-        self._report_progress(
-            "断板反包盘后定版", current=1, total=1,
-            current_label=str(result.get("message") or ""),
-            rows_read=int(result.get("rows_read") or 0),
-            rows_written=int(result.get("rows_written") or 0),
-        )
-        return result
-
-    def _run_fbb_live_scan_tick(self, params: dict[str, Any]) -> dict[str, Any]:
-        """断板反包盘中扫描(每分钟):T字观察/触板即买(无首刻窗)。"""
-        del params
-        from alphaagent.server.services.fanbao.live_scan import run_live_scan_tick
-
-        result = run_live_scan_tick()
-        return {
-            "status": str(result.get("status") or "ok"),
-            "rows_read": int(result.get("pool") or 0),
-            "rows_written": int(result.get("writes") or 0),
-            "message": str(result.get("message") or "断板反包盘中扫描"),
-        }
-
-
+        return run_sync_job(params, progress=self._report_progress)
 
     def _run_sync_limit_up_pool_snapshots(self, params: dict[str, Any]) -> dict[str, Any]:
         """Archive the five EastMoney limit-up pools for dashboard and review reads."""
@@ -2604,10 +2547,8 @@ JOB_RUNNERS: dict[str, str] = {
     "sync_mainline_sentiment_history": "_run_sync_mainline_sentiment_history",
     "rebuild_stock_limit_up_daily": "_run_rebuild_stock_limit_up_daily",
     "hpr_eod_finalize": "_run_hpr_eod_finalize",
-    "j12_eod_finalize": "_run_j12_eod_finalize",
+    "ai_daban_fupan": "_run_ai_daban_fupan",
     "hpr_live_scan_tick": "_run_hpr_live_scan_tick",
-    "fbb_eod_finalize": "_run_fbb_eod_finalize",
-    "fbb_live_scan_tick": "_run_fbb_live_scan_tick",
     "sync_limit_up_pool_snapshots": "_run_sync_limit_up_pool_snapshots",
     "backfill_limit_up_pool_snapshots": "_run_backfill_limit_up_pool_snapshots",
     "sync_margin_balance": "_run_sync_margin_balance",
@@ -3362,7 +3303,7 @@ def get_latest_sync_batch() -> dict[str, Any] | None:
 _BASE_SYNC_JOBS = {
     "sync_stock_list", "sync_stock_daily_bars", "sync_sector_list", "sync_sector_members",
 }
-_EOD_DAILY_FINALIZERS = {"hpr_eod_finalize", "j12_eod_finalize", "fbb_eod_finalize"}
+_EOD_DAILY_FINALIZERS = {"hpr_eod_finalize", "ai_daban_fupan"}
 
 
 def _depends_on(job_id: str, upstream: str) -> bool:
@@ -3452,8 +3393,6 @@ def _run_sync_batch(
         try:
             if job_id == HPR_BACKTEST_RERUN_BATCH_JOB_ID:
                 result = _run_hpr_backtest_rerun_batch_job()
-            elif job_id == FBB_BACKTEST_RERUN_BATCH_JOB_ID:
-                result = _run_fbb_backtest_rerun_batch_job()
             else:
                 result = run_job(
                     job_id,
@@ -3615,55 +3554,6 @@ def _run_hpr_backtest_rerun_batch_job() -> dict[str, Any]:
     }
 
 
-
-
-def _run_fbb_backtest_rerun_batch_job() -> dict[str, Any]:
-    """每晚 23:20 全量重算断板反包回测并写库,供前端回测/交割单读取。
-
-    资源门禁同 hpr:物化仍新鲜则跳过重复全量,此档仅作漏刷兜底。"""
-
-    from alphaagent.server.services.fanbao import repository
-    from alphaagent.server.services.fanbao.service import (
-        BacktestAlreadyRunningError,
-        run_backtest_sync,
-    )
-    from alphaagent.server.services.rebuild_runtime import report_rebuild_due
-
-    latest_data = _latest_complete_daily_date_for_research()
-    if latest_data is None:
-        return {"status": "skipped", "rows_read": 0, "rows_written": 0, "message": "数据库未就绪"}
-    if not report_rebuild_due(
-        latest_data=latest_data,
-        latest_run=repository.latest_rebuild_run(),
-        latest_done=repository.latest_successful_rebuild_run(),
-        now=_now_china(),
-    ):
-        return {"status": "skipped", "rows_read": 0, "rows_written": 0,
-                "message": "回测物化已覆盖最新日线,跳过重复全量重算"}
-    try:
-        payload = run_backtest_sync()
-    except BacktestAlreadyRunningError:
-        return {
-            "status": "skipped",
-            "rows_read": 0,
-            "rows_written": 0,
-            "message": "断板反包回测已有任务在执行,跳过本次重复触发",
-        }
-    summary = payload.get("summary") or {}
-    parts = []
-    total = 0
-    for pk in ("S1", "S2", "S3", "O1", "O2"):
-        s = summary.get(pk) or {}
-        parts.append(f"{pk} n={s.get('n')}")
-        total += int(s.get("n") or 0)
-    all_s = summary.get("all") or {}
-    return {
-        "rows_read": total,
-        "rows_written": 1,
-        "message": (f"断板反包回测已刷新:合计 n={all_s.get('n')} "
-                    f"均 {all_s.get('bw_pct')}% / 胜率 {all_s.get('win')};"
-                    + ";".join(parts)),
-    }
 
 
 def _batch_job_params(job_id: str, batch_params: dict[str, Any]) -> dict[str, Any]:
@@ -4653,7 +4543,7 @@ def repair_recent_limit_up_pool_gaps(
     archived = [str(item) for item in (result.get("archived") or [])]
     if archived:
         # 回测的秒级首封直接读 limit_up_pool_snapshots;15 分钟首触表也要同步补,
-        # 否则 fanbao/w2s 等共用 w2s_touch_times 的链路仍然缺数据。
+        # 否则共用 w2s_touch_times 的链路仍然缺数据。
         from alphaagent.server.services.high_relay import eod_finalize as hpr_eod
 
         for text_day in archived:

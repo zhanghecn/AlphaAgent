@@ -168,6 +168,42 @@ Read these before writing new A-share code:
   `量化因子研究/高位接力/口诀研究方法.md`. Read it before researching a new rule;
   update conclusions in place, not as a chronological log.
 
+## pi Agent (龙头接力打板复盘)
+
+- `.pi/prompts/daban-fupan.md` is the review prompt, exposed to pi as `/daban-fupan [YYYY-MM-DD]`.
+- `.pi/extensions/ashare-market-data.ts` registers 10 read-only data tools for it:
+  `lianban_review` / `sector_fund_flow` (local API, default `http://localhost:8080`,
+  override with `ALPHAAGENT_API_BASE`), `limit_pools` (East Money zt/zb/dt pools + 昨日连板断板/大面统计),
+  `stock_bars` (unadjusted daily bars + lbc / N天M板 / 反包 structure / next limit price),
+  `stock_quotes` (Tencent), `stock_announcements`, `stock_lhb`,
+  `stock_candidates` (batch deep-check up to 12 codes at once: bars + structure + announcements + LHB),
+  `pre_reversal_pool` (pre-reversal pool: main-board stocks with limit-up in last N days but not limit-up on D, MA5/turnover cross-section),
+  and `news_search` (East Money news search with publish time/source/summary, bounded <= D 23:59).
+  Announcements use East Money `display_time` (actual publish minute) for window filtering, avoiding next-day `notice_date` shifts.
+  `limit_pools`/`stock_bars`/`stock_candidates`/`sector_fund_flow` accept `date=YYYY-MM-DD` for point-in-time historical D mode
+  (bars cut off at D, announcements/LHB window bounded by D, current quotes withheld, historical turnover/prev performance;
+  `sector_fund_flow(date=D)` reads only that day's archived rows in `sector_fund_flows` and never falls back to the latest snapshot).
+- Interactive run from the repo root: `pi -a --model sub2api/k3.2-flash`, then `/daban-fupan [YYYY-MM-DD]`.
+  The `sub2api` provider lives in `~/.pi/agent/models.json` (never commit its key).
+  `~/.pi/agent/settings.json` sets default thinking `high` for `sub2api/k3.2-flash`, and `models.json` sets
+  `compat.forceAdaptiveThinking: true` + `maxTokens: 32768` + `thinkingLevelMap.off: null`:
+  adaptive thinking sends **no `budget_tokens`** (unbounded thinking budget), and never use `--thinking off`
+  (this gateway returns HTTP 500 on `thinking: disabled`). Always close stdin (`< /dev/null` or `stdin=DEVNULL`)
+  for non-interactive `pi -p` runs so it does not block waiting for stdin EOF.
+- Non-interactive run (read-only tools allowlist, no bash/edit/write):
+  `bash .pi/run-daban-fupan.sh [YYYY-MM-DD] [输出文件.md]`.
+- Product integration (`/short-term` default tab `AI 短线推荐`, `research` param absent/`ai`):
+  backend `alphaagent/server/services/ai_shortline/` runs pi in containers (`Dockerfile.alphaagent-api`
+  bundles Node 24 + pi CLI and copies `.pi/prompts` + `.pi/extensions`), stores daily trading-day reports in
+  `ai_shortline_reports`, schedules job `ai_daban_fupan` at batch `ai_fupan_1835` (`35 18 * * 1-5`) plus a worker
+  reconcile loop. APIs live under `/api/short-term-ai/*`; contract doc: `requirements/short_term_ai_fupan.md`.
+  Env `SUB2API_API_KEY` / `SUB2API_BASE_URL` / `SUB2API_MODEL` are injected via Compose from gitignored `.env`.
+  一接二(j12)与断板反包(fanbao/fbb)已于 2026-12-29 下线（表定义移入 `legacy_product_cleanup.py` 单向删表；
+  共享的 +9% 入场函数迁至 `high_relay/open9.py`）。
+- There is no official free 同花顺 API. East Money `push2ex`/`push2his` and Tencent
+  quotes are the free sources used here; `push2` (clist/ulist) is not reachable
+  without the local proxy, so do not add it to the extension.
+
 ## Research Reporting and Workspace Notes
 
 - Do not create or use a `memory/` directory. It is intentionally absent.

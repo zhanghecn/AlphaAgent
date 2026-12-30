@@ -53,6 +53,17 @@ LEGACY_TABLES = (
     "quant_signal_runs",
     "quant_strategy_templates",
     "market_timing_panel",
+    # 2026-12-29 一接二(j12)与断板反包(fbb)产品下线
+    "j12_pool_entries",
+    "j12_signals",
+    "j12_backtest_runs",
+    "j12_backtest_rebuild_runs",
+    "fbb_pool_entries",
+    "fbb_signals",
+    "fbb_live_scan_runs",
+    "fbb_backtest_runs",
+    "fbb_backtest_rebuild_runs",
+    "fbb_quiz_questions",
 )
 
 

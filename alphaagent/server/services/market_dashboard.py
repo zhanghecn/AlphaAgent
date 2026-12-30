@@ -468,6 +468,87 @@ def _sector_snapshot_item(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _historical_change_pct(raw_obj: Any) -> float | None:
+    """从 D 日资金流行自带 raw 中取当日涨跌幅；严禁使用 sectors.change_pct（那是最近一日值）。"""
+    if not isinstance(raw_obj, Mapping):
+        return None
+    direct = raw_obj.get("今日涨跌幅")
+    if direct is not None:
+        try:
+            return float(direct)
+        except (TypeError, ValueError):
+            pass
+    inner = raw_obj.get("raw")
+    if isinstance(inner, Mapping) and inner.get("f3") is not None:
+        try:
+            return float(inner["f3"])
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def load_historical_fund_flow(*, sector_type: str, top_n: int, trade_date: date) -> dict[str, Any]:
+    """按指定交易日读取本地归档资金流，绝不回退到其它日期或在线实时接口（防历史复盘未来函数）。"""
+    iso = trade_date.isoformat()
+    if not is_database_configured():
+        return {
+            "items": [], "total": 0, "sector_type": sector_type, "trade_date": iso,
+            "status": "missing", "updated_at": None, "snapshot_time": None,
+            "data_origin": "local_db_history", "storage_table": "sector_fund_flows", "fallback_used": False,
+            "note": "本地数据库未配置，未返回其它日期资金流",
+        }
+    table = schema.sector_fund_flows
+    with session_scope() as session:
+        stmt_from = table.join(schema.sectors, table.c.sector_id == schema.sectors.c.id)
+        filters = (
+            table.c.trade_date == iso,
+            table.c.period == INTRADAY_PERIOD,
+            schema.sectors.c.type == sector_type,
+        )
+        total = int(session.execute(select(func.count()).select_from(stmt_from).where(*filters)).scalar_one() or 0)
+        rows = session.execute(
+            select(
+                table,
+                schema.sectors.c.name.label("sector_name"),
+                table.c.raw.label("flow_raw"),
+            )
+            .select_from(stmt_from)
+            .where(*filters)
+            .order_by(table.c.main_net_inflow.desc().nulls_last(), table.c.sector_id.asc())
+            .limit(top_n)
+        ).mappings().all()
+        snapshot_time = None
+        if rows:
+            inner_raw = (rows[0].get("flow_raw") or {}).get("raw") if isinstance(rows[0].get("flow_raw"), Mapping) else None
+            if isinstance(inner_raw, Mapping) and inner_raw.get("f124"):
+                snapshot_time = inner_raw.get("f124")
+
+    items = []
+    for r in rows:
+        raw_meta = r.get("flow_raw") if isinstance(r.get("flow_raw"), Mapping) else {}
+        items.append({
+            "code": str(r.get("sector_id") or ""),
+            "name": str(r.get("sector_name") or r.get("sector_id") or ""),
+            "change_pct": _historical_change_pct(r.get("flow_raw")),
+            "main_net_inflow": r.get("main_net_inflow"),
+            "main_net_inflow_ratio": r.get("main_net_inflow_ratio"),
+            "leader_stock": raw_meta.get("今日主力净流入最大股") or None,
+        })
+    return {
+        "items": items,
+        "total": total,
+        "sector_type": sector_type,
+        "trade_date": iso,
+        "status": "ready" if items else "missing",
+        "updated_at": None,
+        "snapshot_time": snapshot_time,
+        "data_origin": "local_db_history",
+        "storage_table": "sector_fund_flows",
+        "fallback_used": False,
+        "note": None if items else f"{iso} 无本地归档资金流快照，未回退到其它日期数据（防未来函数）",
+    }
+
+
 def _current_sector_flow_item(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "code": str(row.get("sector_id") or ""),

@@ -5,6 +5,12 @@
 # Stage 2: Final runtime image
 # =============================================================================
 
+# pi agent CLI 运行时（AI 短线推荐每日复盘在 worker/api 内以子进程运行）
+FROM node:24-trixie-slim AS pi-runtime
+
+ARG PI_VERSION=1.12.0
+RUN npm install -g --no-fund --no-audit @earendil-works/pi-coding-agent@${PI_VERSION} &&     npm cache clean --force
+
 FROM python:3.13-slim AS python-deps
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -44,6 +50,13 @@ RUN rm -f /etc/apt/sources.list.d/docker.list && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=python-deps /usr/local /usr/local
+COPY --from=pi-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=pi-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js /usr/local/bin/pi
+
+# pi 复盘提示词与只读行情扩展（密钥不进镜像，运行时由环境变量写入独立 agent 目录）
+COPY .pi/prompts /app/.pi/prompts
+COPY .pi/extensions /app/.pi/extensions
 
 COPY alphaagent ./alphaagent
 COPY vnpy ./vnpy

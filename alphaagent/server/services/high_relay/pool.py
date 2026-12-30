@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from alphaagent.server.db import schema
 from alphaagent.server.db.session import get_engine, session_scope
 from alphaagent.server.services.high_relay import contracts, ladder_rule, pair_rule
-from alphaagent.server.services.first_relay.execution import trigger_9pct
+from alphaagent.server.services.high_relay.open9 import trigger_9pct
 
 _LOOKBACK_CAL_DAYS = 300  # ≈200 个交易日,覆盖 前波120(120)+h60(60)+ma30(30)+余量
 

@@ -36,7 +36,7 @@ from alphaagent.server.services.high_relay import (
     contracts, execution, ladder_rule, pair_rule, pool as pool_mod, repository,
 )
 from alphaagent.server.services.high_relay.exit_rules import ExitDay, e3_exit
-from alphaagent.server.services.first_relay.execution import open9_entry, trigger_9pct
+from alphaagent.server.services.high_relay.open9 import open9_entry, trigger_9pct
 
 REPLAY_START = pd.Timestamp("2023-01-01")   # 报告主统计起点(强市组锚点窗口,不变)
 EVENTS_START = pd.Timestamp("2020-01-01")   # 事件回放起点(v7.1 题库扩弱市组:20-22段出K系题)
