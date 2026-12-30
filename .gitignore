@@ -69,5 +69,8 @@ memory/06_backtests/cache/
 # Brainstorming visual companion mockups
 .superpowers/
 
-# Local AI fupan runtime / replay backup files
-/data/ai-fupan/
+# Local runtime data (AI fupan runs, local cleanup archive)
+/data/
+
+# HPR research intermediate export packages (reproducible, not committed)
+/量化因子研究/高位接力/*_research_data.zip
